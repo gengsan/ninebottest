@@ -1,0 +1,9 @@
+# 构建产物
+build/
+DerivedData/
+
+# IPA 由 CI 生成并推送到 dist/（本地不追踪，避免 push 大文件）
+dist/*.ipa
+
+# macOS
+.DS_Store
