@@ -10,13 +10,13 @@ struct GeoCoordMath {
         /// 高德 Web 服务使用 GCJ-02；偏移量在境内约数百米，导航必须转换。
         func toGCJ02() -> GeoPoint {
             guard outOfChina(self) == false else { return self }
-            let (lat, lon) = Self.wgs84ToGCJ02(latitude, longitude)
+            let (lat, lon) = GeoCoordMath.wgs84ToGCJ02(latitude, longitude)
             return GeoPoint(latitude: lat, longitude: lon)
         }
 
         func toWGS84() -> GeoPoint {
             guard outOfChina(self) == false else { return self }
-            let (lat, lon) = Self.gcj02ToWGS84(latitude, longitude)
+            let (lat, lon) = GeoCoordMath.gcj02ToWGS84(latitude, longitude)
             return GeoPoint(latitude: lat, longitude: lon)
         }
     }

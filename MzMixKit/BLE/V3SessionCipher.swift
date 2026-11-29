@@ -146,7 +146,7 @@ private enum AESECB {
         if keyBytes.count < 16 { keyBytes += [UInt8](repeating: 0, count: 16 - keyBytes.count) }
         var out = [UInt8](repeating: 0, count: kCCBlockSizeAES128)
         var outLength = 0
-        let status = CCCrypt(kCCEncrypt, kCCAlgorithmAES128, CCOptions(kCCOptionECBMode),
+        let status = CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES128), CCOptions(kCCOptionECBMode),
                              keyBytes, keyBytes.count, nil,
                              input, input.count, &out, out.count, &outLength)
         return status == kCCSuccess ? Array(out.prefix(outLength)) : []
