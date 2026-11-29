@@ -6,8 +6,13 @@ on:
     branches: [main, master]
     paths-ignore:
       - '**.md'
+      - 'apps.json'
+      - 'dist/**'
   pull_request:
     branches: [main, master]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,6 +20,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer || sudo xcode-select -s /Applications/Xcode_16.1.app/Contents/Developer || true
@@ -24,6 +32,12 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
+
+      - name: Stamp build number into Info.plist
+        run: |
+          set -euo pipefail
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" MzMixKit/Info.plist
+          echo "CFBundleVersion = $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MzMixKit/Info.plist)"
 
       - name: Show build settings
         run: xcodebuild -project MzMixKit.xcodeproj -scheme MzMixKit -configuration Release -showdestinations | head -40
@@ -62,3 +76,49 @@ jobs:
           path: build/MzMixKit-unsigned.ipa
           if-no-files-found: error
           retention-days: 90
+
+      # 发布到 GitHub raw：IPA 放 dist/，并同步更新 AltSource apps.json。
+      # App 内版本检查与 SideStore 更新都读取这份 apps.json。
+      - name: Publish to source feed (dist + apps.json)
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp build/MzMixKit-unsigned.ipa dist/MzMixKit-unsigned.ipa
+          SIZE=$(stat -f%z dist/MzMixKit-unsigned.ipa)
+          SHA=$(shasum -a 256 dist/MzMixKit-unsigned.ipa | awk '{print $1}')
+          BUILD_NUM=${GITHUB_RUN_NUMBER}
+          DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "size=$SIZE build=$BUILD_NUM sha=$SHA"
+          python3 - "$SIZE" "$BUILD_NUM" "$DATE_ISO" "$SHA" <<'PY'
+          import json, sys
+          size, build, date_iso, sha = sys.argv[1:5]
+          p = "apps.json"
+          with open(p, encoding="utf-8") as f:
+              src = json.load(f)
+          app = next(a for a in src["apps"] if a["bundleIdentifier"] == "com.gs.mzmixkit")
+          ver = app["versions"][0]
+          ver["build"] = int(build)
+          ver["size"] = int(size)
+          ver["date"] = date_iso
+          ver["sha256"] = sha
+          ver["downloadURL"] = "https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa"
+          with open(p, "w", encoding="utf-8") as f:
+              json.dump(src, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          print("apps.json updated:", ver["version"], "build", ver["build"])
+          PY
+
+      - name: Commit source feed back to main
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/MzMixKit-unsigned.ipa apps.json
+          if git diff --cached --quiet; then
+            echo "No source feed changes to commit"
+          else
+            git commit -m "chore: publish IPA to source feed [skip ci]"
+            git push origin HEAD:main
+          fi
