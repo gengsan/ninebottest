@@ -7,6 +7,22 @@
 > **出 IPA**：本机 Windows 无法编译 Swift，走云端 macOS。完整步骤见 [`BUILD-IPA.md`](BUILD-IPA.md)
 > （GitHub Actions 已内置于 `.github/workflows/build-ipa.yml`，push 即自动出未签名 IPA）。
 
+## 应用内自更新（SideStore 源）
+
+App 内置版本检查：启动后与手动点「更新」按钮都会拉取仓库根的 [`apps.json`](apps.json)
+（AltStore/SideStore 兼容源），发现新版本弹窗提示。点「立即更新」调
+`sidestore://install?url=<IPA>` 交给 SideStore **下载 + 签名 + 安装**，实现一键自更新；
+未装 SideStore 则降级为浏览器打开下载链接。
+
+- **CI 自动维护源**：每次构建成功后把 IPA 复制到 `dist/`、更新 `apps.json` 的
+  version/build/size/date/sha256 并推回 main；`CFBundleVersion` 用 `GITHUB_RUN_NUMBER` 打戳。
+- **版本判定**：只看 `CFBundleShortVersionString` 语义版本，升版才提示（build 号不参与，避免误报）。
+- **一次性配置**（iPhone 上）：
+  1. 装 SideStore + LocalDevVPN + iLoader 导入配对文件（见 SideStore 文档）。
+  2. 打开 `sidestore://source?url=https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json` 订阅源。
+  3. 之后 App 内「立即更新」即可；SideStore 也可在源里看到 MzMixKit 并刷新签名。
+- **托管**：GitHub 原生 raw 地址（按你的选择）；国内移动网络可能较慢。
+
 ## 证据等级约定
 
 | 等级 | 含义 |
