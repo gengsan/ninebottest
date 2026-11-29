@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
 
+// CI build trigger: source-feed self-update
+
 // MARK: - AltSource (AltStore / SideStore 兼容源格式)
 // 源 JSON 托管在 GitHub raw，App 读取 versions[0] 作为最新版本。
 // SideStore 自身也订阅同一个源，因此 App 内检查与 SideStore 更新看到的是同一份数据。
