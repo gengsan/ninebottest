@@ -110,3 +110,5 @@ MzMixKit/
   Navigation/ 高德客户端、几何、导航引擎、HUD 模型
   UI/         SwiftUI 界面与控制器
 ```
+
+<!-- build-trigger 20261129221314 -->
