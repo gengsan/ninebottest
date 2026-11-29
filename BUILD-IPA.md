@@ -58,6 +58,23 @@
 - **教训**：用自定义 Info.plist 时必须显式写 `CFBundleExecutable`/`CFBundlePackageType`；
   校验 IPA 不能只看 bundle id，必须确认 `CFBundleExecutable` 有值且对应二进制存在。
 
+### 应用内自更新（SideStore 源）已跑通（22:20）
+
+- **机制**：App 读 GitHub raw 的 `apps.json`（AltSource 格式）检查版本 → 发现新版弹窗 →
+  「立即更新」调 `sidestore://install?url=<IPA>` 交给 SideStore 下载+签名+安装；未装则降级浏览器下载。
+- **实证链路**（run `46272048872` success）：
+  - CI 出包后自动把 IPA 提交到 `dist/MzMixKit-unsigned.ipa`，并更新 `apps.json` 的 build/size/date/sha256。
+  - main 最新提交 `e7440fd`（CI 自动 commit，`[skip ci]` + paths-ignore 双保险不触发循环）。
+  - raw 下载链接实测 HTTP 200、`application/octet-stream`、257485 字节，SHA256 与 apps.json 一致。
+  - Info.plist：CFBundleShortVersionString=1.0.0、CFBundleVersion=12（CI 用 GITHUB_RUN_NUMBER 打戳）。
+- **版本判定**：只看语义版本（1.0.0），升 version 才提示；build 号不参与，避免误报。
+- **CI 踩坑**（本轮修复）：
+  1. `git add dist/*.ipa` 被 `.gitignore` 拒绝 → 改 `git add -f`。
+  2. `paths-ignore` 含 `**.md`，纯 README/空 commit 不触发 workflow → 必须改 `.swift`/`.yml` 触发。
+  3. GitHub API（contents / git database）创建的 commit **不触发 Actions** → 更新代码必须走真 git push。
+- **用户一次性配置**：装 SideStore + LocalDevVPN + 配对文件，订阅
+  `sidestore://source?url=https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json`。
+
 ## 三、Mac 本地编译（可选）
 
 ```bash
