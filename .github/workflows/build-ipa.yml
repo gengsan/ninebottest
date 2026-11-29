@@ -71,6 +71,19 @@ jobs:
           shasum -a 256 build/MzMixKit-unsigned.ipa
           ls -lh build/MzMixKit-unsigned.ipa
 
+      # 双通道发布：Release 附件（永久、按版本存档）+ dist/ 目录（仓库内直链）
+      - name: Create GitHub Release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ env.APP_VERSION }}-b${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          NOTES="MzMixKit ${APP_VERSION} build ${GITHUB_RUN_NUMBER}。未签名 IPA，请用全能签/牛蛙助手等签名后安装。"
+          gh release create "$TAG" --title "MzMixKit $TAG" --notes "$NOTES" \
+            build/MzMixKit-unsigned.ipa \
+          || gh release upload "$TAG" build/MzMixKit-unsigned.ipa --clobber
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
@@ -105,10 +118,12 @@ jobs:
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          # 下载直链走 ghfast raw 代理（main 路径）：无缓存、永远最新、国内可达。
-          # 注：jsdelivr 不支持 commit SHA 引用（301 回 raw 导致国内 404），已弃用；@main 有缓存滞后风险，仅 apps.json 版本检查在用。
+          # 下载直链指向 Release 附件（经 ghfast 代理，国内可达）：
+          # 永久保存、URL 带版本号天然防缓存错版；dist/ 仓库副本保留作为 fallback。
+          tag = f"v{ver['version']}-b{build}"
           ver["downloadURL"] = (
-              "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa"
+              "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/"
+              + tag + "/MzMixKit-unsigned.ipa"
           )
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
