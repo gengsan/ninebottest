@@ -11,7 +11,7 @@ struct UpdatePromptView: View {
     @State private var showHandoffFailed = false
 
     var body: some View {
-        VStack(spacing: 0).frame(width: 0, height: 0)
+        Color.clear.frame(width: 0, height: 0)
             .alert("检查更新", isPresented: $showResult) {
                 if let u = checker.availableUpdate {
                     Button("立即更新") {
