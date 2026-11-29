@@ -45,6 +45,19 @@
 - **推送凭据**：fine-grained PAT 需同时具备 `Contents: RW` + `Workflow: RW`（后者是修改 `.github/workflows/` 必需），否则 GitHub 拒绝。
 - 下载命令（需 token）：`curl -L -H "Authorization: Bearer <TOKEN>" <artifacts/<id>/zip>`
 
+### 装机失败修复：`CFBundleExecutable` 缺失（21:49）
+
+- **现象**：第一版 IPA（SHA `34259132…`）用 Sideloadly 安装到 iOS 26.4.1 报
+  `Installation failed: MissingBundleExecutable ... has missing or invalid CFBundleExecutable in its Info.plist`。
+- **根因**：自定义 `Info.plist` 里没有 `CFBundleExecutable` 键；Xcode 用 `INFOPLIST_FILE`
+  时不会自动补这个键。上一轮校验时读到 `CFBundleExecutable = None` 误判为占位符，漏检。
+- **修复**：提交 `167d6b0`，在 Info.plist 显式写入 `CFBundleExecutable=MzMixKit`、
+  `CFBundleName=MzMixKit`、`CFBundlePackageType=APPL`。
+- **新 CI 成功**（run `46269348952`），新 IPA SHA `6f573afc…4fb`，实测 IPA 内
+  `CFBundleExecutable='MzMixKit'` 且可执行文件存在（828KB）。已覆盖工作区 IPA。
+- **教训**：用自定义 Info.plist 时必须显式写 `CFBundleExecutable`/`CFBundlePackageType`；
+  校验 IPA 不能只看 bundle id，必须确认 `CFBundleExecutable` 有值且对应二进制存在。
+
 ## 三、Mac 本地编译（可选）
 
 ```bash
