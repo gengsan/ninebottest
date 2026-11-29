@@ -1,0 +1,8 @@
+# 强制脚本与配置为 LF，避免 Windows 检出后 CRLF 破坏 macOS 上的 shebang / YAML
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.swift text eol=lf
+*.plist text eol=lf
+*.entitlements text eol=lf
+*.md text eol=lf
