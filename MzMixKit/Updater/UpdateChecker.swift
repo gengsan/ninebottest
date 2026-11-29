@@ -77,11 +77,12 @@ final class UpdateChecker: ObservableObject {
     @Published private(set) var availableUpdate: AvailableUpdate?
     @Published private(set) var lastError: String?
 
-    /// 更新源候选，按国内可达性排序：jsdelivr CDN → ghfast 镜像 → GitHub raw。
+    /// 更新源候选：ghfast raw 代理优先（无缓存、永远最新、实测稳定），
+    /// jsdelivr CDN 次之（偶发缓存滞后），GitHub raw 兜底。
     /// 任一成功即用，全部失败才报网络错误。
     static let sourceCandidates = [
-        "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/apps.json",
         "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
+        "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/apps.json",
         "https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
     ]
     private let bundleID: String
