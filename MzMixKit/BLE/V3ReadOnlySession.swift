@@ -21,6 +21,11 @@ final class V3ReadOnlySession {
     private var cipher: V3SessionCipher?
     private let credentials: NinebotBLECredentials?
     private var onSend: (([UInt8]) -> Void)?
+    /// 过程日志（解密失败、握手超时、明文应答等），供 UI 直接展示。
+    /// 2026-11-30 新增：此前解密失败/无凭证全部静默，「连接后无数据」无从排查。
+    var eventLog: ((String) -> Void)?
+    private var micFailures = 0
+    private var framesSeen = 0
 
     init(profile: NinebotVehicleProfile = .mzMix2024,
          credentials: NinebotBLECredentials?) {
@@ -41,7 +46,14 @@ final class V3ReadOnlySession {
     func startHandshake() {
         guard let credentials else {
             state = .failed
+            eventLog?("未配置蓝牙凭证（车辆 SN / appEnc）：握手未开始。请到设置页填入凭证后重连")
             return
+        }
+        // 握手超时看门狗（TimingConfig.standard 实证 authTimeout=5.0）
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard let self, self.state != .ready, self.state != .idle else { return }
+            self.eventLog?("握手 5 秒无应答（状态 \(self.state.rawValue)，已收到 \(self.framesSeen) 帧）：车机未回应 0x6005。请把诊断页的 RX/帧 hex 日志发回来校准")
         }
         state = .initSent
         // 1) INIT 探测帧（实车证据；非 IPA 实证）——board 0x01 / cmd 0x5B
@@ -54,15 +66,28 @@ final class V3ReadOnlySession {
         // 2) 认证请求 0x6005（实证命令号；逐字节布局待抓包校准）
         let auth = cipher!.encryptRead(board: profile.bleBoard, register: 0x60, readLength: 0x05)
         send(auth.wire)
+        eventLog?("握手帧已发出：INIT 0x5B + 认证 0x6005（counter=\(auth.counter)）")
     }
 
     /// 收到一帧后推进状态机，返回解码出的遥测键值（握手帧返回空）。
     func handle(frame: [UInt8]) -> [TelemetryFieldUpdate] {
+        framesSeen += 1
+        // 明文 V1 帧（INIT 0x5B 应答等）：不走解密，仅记录
+        if frame.count >= 6, frame[5] == 0x5B {
+            eventLog?("收到明文 0x5B INIT 应答（\(frame.count)B）：车机对探测有回应")
+            return []
+        }
         guard let cipher else { return [] }
         let plain: [UInt8]
         do {
             plain = try cipher.decryptFrame(frame)
         } catch {
+            micFailures += 1
+            let hex = frame.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
+            eventLog?("解密失败(第\(micFailures)次)：\(error.localizedDescription) · 帧[\(frame.count)B] \(hex)")
+            if micFailures == 2 {
+                eventLog?("连续 MIC 校验失败：密钥派生（SHA1 拼接顺序为推测）疑似有误，请把上面帧 hex 发回做 A/B 校准")
+            }
             return []
         }
 
