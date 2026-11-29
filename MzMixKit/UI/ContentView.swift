@@ -2,9 +2,11 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var controller = DashboardController()
+    @StateObject private var updateChecker = UpdateChecker()
     @State private var deviceName: String = "0WDAB2416J4314"
     @State private var showSettings = false
     @State private var showNavigation = false
+    @State private var showUpdateResult = false
 
     var body: some View {
         NavigationStack {
@@ -32,6 +34,21 @@ struct ContentView: View {
 
                     Button("设置") { showSettings = true }
                         .buttonStyle(.bordered)
+
+                    Button {
+                        Task {
+                            await updateChecker.check()
+                            showUpdateResult = true
+                        }
+                    } label: {
+                        if updateChecker.isChecking {
+                            ProgressView()
+                        } else {
+                            Label("更新", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(updateChecker.isChecking)
                 }
 
                 metricsRow
@@ -42,6 +59,13 @@ struct ContentView: View {
             .navigationTitle("MzMixKit")
             .sheet(isPresented: $showSettings) { SettingsView(controller: controller) }
             .sheet(isPresented: $showNavigation) { NavigationSheetView(controller: controller) }
+        }
+        .overlay(UpdatePromptView(checker: updateChecker, showResult: $showUpdateResult))
+        .task {
+            // 启动后延迟检查，避免阻塞首屏且给 BLE 连接让路
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await updateChecker.check()
+            if updateChecker.availableUpdate != nil { showUpdateResult = true }
         }
     }
 
