@@ -105,8 +105,12 @@ jobs:
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          # 手机端直链走 jsdelivr CDN（GitHub raw 在国内不可达）
-          ver["downloadURL"] = "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa"
+          # 直链固定到本次提交 SHA：jsdelivr 按 SHA 取文件，不可变，彻底规避 @main 缓存滞后问题
+          ver["downloadURL"] = (
+              "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@"
+              + os.environ.get("GITHUB_SHA", "main")
+              + "/dist/MzMixKit-unsigned.ipa"
+          )
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
               f.write("\n")
