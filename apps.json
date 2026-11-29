@@ -15,13 +15,13 @@
       "versions": [
         {
           "version": "1.0.1",
-          "build": 14,
-          "date": "2026-11-29T16:59:00Z",
+          "build": 15,
+          "date": "2026-11-29T17:13:34Z",
           "size": 264252,
-          "downloadURL": "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@3f3b852b45f30297aa7dc5ebd104c1734be03911/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复点连接仪表无反馈（蓝牙权限/未开蓝牙明确提示、NUS 扫描无果自动回退全量扫描、诊断日志上主界面）；新增 App 内自更新（牛蛙剪贴板流程 + CDN 更新源）。",
           "minOSVersion": "16.0",
-          "sha256": "1bdcab7fb5f2a516231ed6cb36a846f15dacccc0ff6e502b40287ff86f2b9cf9"
+          "sha256": "44898422b72d29e159ba452f365ad41c17a38e5d4110b393872839cc1c22640a"
         }
       ]
     }
