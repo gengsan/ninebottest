@@ -11,6 +11,8 @@ protocol BLETransportDelegate: AnyObject {
 
 final class CoreBluetoothTransport: NSObject {
     weak var delegate: BLETransportDelegate?
+    /// 过程日志（扫描回退、设备名等），供 UI 直接展示，避免"点了没反应"。
+    var eventLog: ((String) -> Void)?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -18,6 +20,11 @@ final class CoreBluetoothTransport: NSObject {
     private var notifyCharacteristic: CBCharacteristic?
     private var targetName: String?
     private var connectTimeoutTimer: Timer?
+    private var fallbackScanTimer: Timer?
+    /// false = 按车机 NUS 服务过滤扫描；true = 无过滤全量扫描（广播不带 NUS 时的兜底）。
+    private var unfilteredScan = false
+    /// 用户是否点了「连接」。避免启动时 poweredOn 回调就自动扫描。
+    private var wantsConnection = false
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
     private var rememberedPeripheralIdentifier: UUID?
@@ -33,14 +40,33 @@ final class CoreBluetoothTransport: NSObject {
 
     func connect(name: String? = nil) {
         targetName = name
+        unfilteredScan = false
+        wantsConnection = true
         delegate?.transport(self, didChangeState: .scanning)
-        if central.state != .poweredOn { return }  // delegate 回调里会重试
-        startScan()
+        switch central.state {
+        case .poweredOn:
+            startScan()
+        case .unauthorized:
+            eventLog?("蓝牙权限被拒绝：请到 iOS 设置 → MzMixKit → 打开「蓝牙」")
+            delegate?.transport(self, didChangeState: .failed)
+        case .poweredOff:
+            eventLog?("手机蓝牙未开启：请在控制中心打开蓝牙后重试")
+            delegate?.transport(self, didChangeState: .failed)
+        case .unsupported:
+            eventLog?("本机蓝牙硬件不支持 BLE")
+            delegate?.transport(self, didChangeState: .failed)
+        default:
+            // 仍在初始化：poweredOn 回调里会自动开始扫描
+            eventLog?("蓝牙模块初始化中…")
+        }
     }
 
     func disconnect() {
+        wantsConnection = false
         connectTimeoutTimer?.invalidate()
         connectTimeoutTimer = nil
+        fallbackScanTimer?.invalidate()
+        fallbackScanTimer = nil
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeCharacteristic = nil
@@ -67,10 +93,21 @@ final class CoreBluetoothTransport: NSObject {
             connect(to: match)
             return
         }
+        unfilteredScan = false
         central.scanForPeripherals(withServices: Services, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        eventLog?("开始扫描车机（NUS 服务过滤）…")
+        // 8 秒无果则回退全量扫描：兼容广播不带 NUS UUID 的固件/休眠唤醒瞬间
+        fallbackScanTimer?.invalidate()
+        fallbackScanTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
+            guard let self, self.peripheral == nil, !self.unfilteredScan else { return }
+            self.unfilteredScan = true
+            self.central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+            self.eventLog?("NUS 过滤未命中，已回退为全量扫描（按车机名匹配）")
+        }
         connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard let self else { return }
             self.central.stopScan()
+            self.eventLog?("30 秒未扫到车机：请确认车已通电（拧电门/按键唤醒）且靠近手机")
             self.delegate?.transport(self, didChangeState: .failed)
         }
     }
@@ -84,8 +121,12 @@ final class CoreBluetoothTransport: NSObject {
     private func connect(to p: CBPeripheral) {
         central.stopScan()
         connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
+        fallbackScanTimer?.invalidate()
+        fallbackScanTimer = nil
         peripheral = p
         p.delegate = self
+        eventLog?("发现车机 \(p.name ?? "(无名)")，连接中…")
         delegate?.transport(self, didChangeState: .connecting)
         central.connect(p, options: nil)
     }
@@ -95,7 +136,7 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
-            if peripheral == nil { startScan() }
+            if wantsConnection && peripheral == nil { startScan() }
         case .unauthorized, .unsupported, .poweredOff:
             delegate?.transport(self, didFail: NSError(domain: "BLE", code: central.state.rawValue,
                                                         userInfo: [NSLocalizedDescriptionKey: "蓝牙不可用"]))
@@ -106,7 +147,9 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
-        guard nameMatches(peripheral.name) else { return }
+        // peripheral.name 可能在广告解析前为 nil，回退到广播里的 LocalName
+        let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        guard nameMatches(name) else { return }
         connect(to: peripheral)
     }
 

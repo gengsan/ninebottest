@@ -41,6 +41,9 @@ final class DashboardController: ObservableObject {
 
     init() {
         transport.delegate = self
+        transport.eventLog = { [weak self] message in
+            Task { @MainActor in self?.log(message) }
+        }
         if let creds = KeychainCredentialStore.load() {
             amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
             log(creds.redactedSummary)

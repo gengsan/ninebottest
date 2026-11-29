@@ -13,6 +13,15 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 statusBar
 
+                if let last = controller.diagnostics.last {
+                    Text(last)
+                        .font(.caption2)
+                        .foregroundStyle(controller.connectionState == .failed ? Color.red : Color.secondary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 2)
+                }
+
                 DashboardCanvasView(controller: controller)
                     .aspectRatio(848 / 480, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
