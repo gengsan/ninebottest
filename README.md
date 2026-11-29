@@ -7,7 +7,7 @@
 > **出 IPA**：本机 Windows 无法编译 Swift，走云端 macOS。完整步骤见 [`BUILD-IPA.md`](BUILD-IPA.md)
 > （GitHub Actions 已内置于 `.github/workflows/build-ipa.yml`，push 即自动出未签名 IPA）。
 
-## 应用内自更新（SideStore 源）
+## 应用内自更新（SideStore 源，IPA 由 CI 自动发布于 dist/）
 
 App 内置版本检查：启动后与手动点「更新」按钮都会拉取仓库根的 [`apps.json`](apps.json)
 （AltStore/SideStore 兼容源），发现新版本弹窗提示。点「立即更新」调
