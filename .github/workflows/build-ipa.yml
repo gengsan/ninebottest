@@ -105,11 +105,10 @@ jobs:
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          # 直链固定到本次提交 SHA：jsdelivr 按 SHA 取文件，不可变，彻底规避 @main 缓存滞后问题
+          # 下载直链走 ghfast raw 代理（main 路径）：无缓存、永远最新、国内可达。
+          # 注：jsdelivr 不支持 commit SHA 引用（301 回 raw 导致国内 404），已弃用；@main 有缓存滞后风险，仅 apps.json 版本检查在用。
           ver["downloadURL"] = (
-              "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@"
-              + os.environ.get("GITHUB_SHA", "main")
-              + "/dist/MzMixKit-unsigned.ipa"
+              "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa"
           )
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
