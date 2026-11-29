@@ -15,13 +15,13 @@
       "versions": [
         {
           "version": "1.0.0",
-          "build": 12,
-          "date": "2026-11-29T14:18:58Z",
-          "size": 257485,
+          "build": 13,
+          "date": "2026-11-29T16:52:45Z",
+          "size": 262138,
           "downloadURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "首个原生 Swift 版本；修复 CFBundleExecutable 缺失导致的装机失败。",
           "minOSVersion": "16.0",
-          "sha256": "585f78b878201d05d105b2a35c5a5aba378f88e24977a8d4fe841e9797c6cded"
+          "sha256": "2c68580a161340008a09292fc6feb328c30f8b3f481782c7fb551d3a7a9fe7db"
         }
       ]
     }
