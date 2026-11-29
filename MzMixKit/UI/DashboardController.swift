@@ -1,0 +1,255 @@
+import Foundation
+import Combine
+
+/// 主控制器。对齐 IPA 的 `DashboardController`（v1.4.1 新增
+/// `@Published navSimpleModeEnabled`，带 didSet 触发静态切换即时刷新）。
+@MainActor
+final class DashboardController: ObservableObject {
+    @Published var connectionState: NinebotBLEConnectionState = .idle
+    @Published var snapshot = TelemetrySnapshot()
+    @Published var theme: DashboardTheme = .aeroNav
+    @Published var navSimpleModeEnabled: Bool = false {
+        didSet {
+            // 简易模式切换时立即重绘当前帧（静止也刷新车机画面）
+            refreshNavHUD()
+        }
+    }
+    @Published var batteryConfig = BatterySettingsConfig()
+    @Published var amapKey: String = ""
+    @Published var diagnostics: [String] = []
+    @Published var navDestination: String = ""
+    @Published var demoMode: Bool = false
+    @Published var navHUD: NavigationHUDState? {
+        didSet { refreshNavHUD() }
+    }
+
+    let transport = CoreBluetoothTransport()
+    private var frameAccumulator = FrameAccumulator()
+    private var vehicleProfile = NinebotVehicleProfile.mzMix2024
+    private var estimator = VoltageBatteryEstimator()
+    private var heartbeat = HeartbeatPacer()
+    private var navEngine = CyclingNavigationEngine()
+    private var amapClient: AmapWebServiceClient?
+    private var session: V3ReadOnlySession?
+    private var pollTimer: Timer?
+    private var uptime: Double = 0
+    /// 轮询字段序列：一轮读完速度/电量/功率/电压/续航。
+    private let pollFields: [NinebotTelemetryField] = [
+        .speedKmh, .batteryPercent, .powerWatts, .busVoltage, .estimatedRangeKm,
+    ]
+    private var pollIndex = 0
+
+    init() {
+        transport.delegate = self
+        if let creds = KeychainCredentialStore.load() {
+            amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
+            log(creds.redactedSummary)
+        }
+        amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
+        navSimpleModeEnabled = UserDefaults.standard.bool(forKey: "navSimpleModeEnabled")
+    }
+
+    // MARK: - 连接控制
+
+    func connect(deviceName: String? = nil) {
+        transport.connect(name: deviceName)
+    }
+
+    func disconnect() {
+        stopPolling()
+        transport.disconnect()
+    }
+
+    func saveCredentials(_ credentials: NinebotBLECredentials) {
+        KeychainCredentialStore.save(credentials)
+        log("凭证已安全存储（Keychain）")
+    }
+
+    func saveAmapKey(_ key: String) {
+        amapKey = key
+        UserDefaults.standard.set(key, forKey: "amapKey")
+        amapClient = AmapWebServiceClient(key: key)
+    }
+
+    func setNavSimpleMode(_ enabled: Bool) {
+        navSimpleModeEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "navSimpleModeEnabled")
+    }
+
+    // MARK: - 导航
+
+    func planNavigation(destination: String, near: GeoCoordMath.GeoPoint?) async {
+        guard !amapKey.isEmpty else {
+            log("请先配置高德 Web 服务 key")
+            return
+        }
+        let client = AmapWebServiceClient(key: amapKey)
+        do {
+            let pois = try await client.searchInputTips(keywords: destination, near: near)
+            guard let poi = pois.first else {
+                log("未找到目的地：\(destination)")
+                return
+            }
+            let origin = near ?? GeoCoordMath.GeoPoint(latitude: 39.9, longitude: 116.4)
+            let target = GeoCoordMath.GeoPoint(latitude: poi.latitude, longitude: poi.longitude)
+            let route = try await client.planCyclingRoute(from: origin, to: target,
+                                                          destinationName: poi.name)
+            navEngine.setRoute(route)
+            navDestination = poi.name
+            log("路线已规划：\(poi.name) \(Int(route.totalDistanceMeters))m")
+            refreshNavHUD()
+        } catch {
+            log("导航规划失败：\(error.localizedDescription)")
+        }
+    }
+
+    func updateLocation(_ point: GeoCoordMath.GeoPoint,
+                        accuracy: Double,
+                        heading: Double,
+                        speedKmh: Double) {
+        let output = navEngine.update(wgs84Point: point,
+                                      gpsAccuracyMeters: accuracy,
+                                      headingDegrees: heading,
+                                      speedKmh: speedKmh,
+                                      uptime: uptime,
+                                      simpleMode: navSimpleModeEnabled)
+        navHUD = output.hudState
+        if output.shouldRequestReroute {
+            log("偏航，请求重新规划路线")
+        }
+    }
+
+    func startDemoRide() {
+        demoMode = true
+        var elapsed = 0.0
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            Task { @MainActor in
+                elapsed += 1
+                if elapsed > 120 {
+                    timer.invalidate()
+                    self.demoMode = false
+                    return
+                }
+                self.navHUD = self.navEngine.makeDemoHUDState(
+                    elapsedSec: elapsed, speedKmh: 18, headingDegrees: 45,
+                    simpleMode: self.navSimpleModeEnabled)
+                self.snapshot.speedKmh = 18
+                self.snapshot.telemetrySource = .simulated
+                self.snapshot.isSimulated = true
+            }
+        }
+    }
+
+    private func refreshNavHUD() {
+        // @Published 属性变化会自动触发 SwiftUI 重绘，无需手动 send。
+        // 这里保留钩子是为了将来接真正的车机投屏刷新（0x3E 0x71 帧）。
+    }
+
+    // MARK: - 遥测轮询
+
+    private func startPolling() {
+        stopPolling()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    private func tick() {
+        uptime += 0.1
+        guard connectionState == .ready else { return }
+        guard let session, session.isReady else { return }
+        guard heartbeat.shouldSend(rttMs: nil) else { return }
+
+        let field = pollFields[pollIndex % pollFields.count]
+        pollIndex += 1
+        if let request = session.nextRead(for: field) {
+            transport.send(request)
+        }
+    }
+
+    private func log(_ message: String) {
+        diagnostics.append(message)
+        if diagnostics.count > 200 { diagnostics.removeFirst() }
+    }
+}
+
+// MARK: - BLETransportDelegate
+
+extension DashboardController: BLETransportDelegate {
+    func transport(_ transport: CoreBluetoothTransport, didChangeState state: NinebotBLEConnectionState) {
+        connectionState = state
+        if state == .ready {
+            // GATT 就绪 ≠ 握手完成：先跑 V3 三段式，成功后才开始轮询
+            let s = V3ReadOnlySession(credentials: KeychainCredentialStore.load())
+            s.attach { [weak self] bytes in self?.transport.send(bytes) }
+            session = s
+            s.startHandshake()
+            log("GATT 已连接，开始 V3 握手")
+        }
+        if state == .disconnected || state == .failed {
+            stopPolling()
+            session = nil
+            snapshot.bleConnected = false
+        }
+    }
+
+    func transport(_ transport: CoreBluetoothTransport, didReceiveData data: Data) {
+        let frames = frameAccumulator.feed(Array(data))
+        for frame in frames {
+            guard let session else { continue }
+            let wasReady = session.isReady
+            apply(session.handle(frame: frame))
+            if !wasReady && session.isReady {
+                startPolling()
+                snapshot.bleConnected = true
+                log("V3 握手通过，开始遥测轮询")
+            }
+        }
+    }
+
+    private func apply(_ updates: [TelemetryFieldUpdate]) {
+        for update in updates {
+            switch update {
+            case let .speedKmh(v):
+                snapshot.speedKmh = v
+                snapshot.telemetrySource = .ble
+                snapshot.isSimulated = false
+                snapshot.speedHistory.append(v)
+                if snapshot.speedHistory.count > 32 { snapshot.speedHistory.removeFirst() }
+                snapshot.maxSpeedKmh = max(snapshot.maxSpeedKmh, v)
+                snapshot.avgSpeedKmh = snapshot.speedHistory.reduce(0, +) / Double(snapshot.speedHistory.count)
+            case let .batteryPercent(v):
+                snapshot.vehicleBatteryPercent = v
+                snapshot.batterySourceKind = .blePercent
+            case let .powerWatts(v):
+                snapshot.vehiclePowerWatts = v
+                snapshot.peakPowerWatts = max(snapshot.peakPowerWatts, v)
+                snapshot.peakRegenWatts = min(snapshot.peakRegenWatts, v)
+            case let .voltage(v):
+                snapshot.vehicleBatteryVoltage = v
+                let estimate = estimator.update(voltageVolts: v,
+                                                powerWatts: snapshot.vehiclePowerWatts ?? 0,
+                                                config: batteryConfig,
+                                                uptime: uptime)
+                if snapshot.vehicleBatteryPercent == nil {
+                    snapshot.vehicleBatteryPercent = estimate.percent
+                    snapshot.batterySourceKind = .voltageEstimated
+                    snapshot.batteryIsEstimated = true
+                }
+                snapshot.batteryNominalVoltage = estimate.nominalVoltage
+            case let .rangeKm(v):
+                snapshot.vehicleRangeKm = v
+            }
+        }
+    }
+
+    func transport(_ transport: CoreBluetoothTransport, didFail error: Error) {
+        log("BLE 错误：\(error.localizedDescription)")
+    }
+}

@@ -1,0 +1,94 @@
+# NinebotDash v1.4.1 协议实证笔记
+
+来源：对 `NinebotDash-1.4.1-build19-unsigned.ipa` 主二进制（thin arm64、unsigned、符号完整）
+的 llvm-nm + capstone 反汇编。所有 v1.4.1 地址均为实测；v1.3.8 的旧地址整体前移约 `0x3800`，已失效。
+原始报告：`/tmp/v3_protocol_report.md`、`/tmp/constants_report.md`（分析会话临时目录）。
+
+## 证据等级
+- **实证**：给出地址 + 指令 + 常量值。
+- **推测**：基于调用上下文的合理推断，实车需 A/B 验证。
+
+## V3 认证（实证）
+
+| 项 | 结论 | 地址 |
+|---|---|---|
+| 帧魔术 | `5A A5` | 0x100039a90/a9c |
+| 命令字 | `60 06` 在帧内 **offset 5–6**（不是尾部）；`60 05` 为请求 | 0x100039aa8/ab4、build60056 @0x100043f98 |
+| 0x6006 载荷 | TLV tag `0x18`，AES-128-CCM 解密，tagLength=**16**，SN 作 AAD | 0x10003a1b4(16)、0x10003a1cc(SN) |
+| 应答帧最小长 | 9（6006）/ 13（加密读帧） | 0x100039a80 / 0x10003c454 |
+| 加密读帧尾 | 2 字节 counter，**大端 u16**，非 0 | 0x10003c4ac/ldurh、0x10003c4b0/rev16 |
+| AES | AES-128-ECB：`CCCrypt(0, AES128, 2=ECB, key16, iv=NULL, block16)` | 0x1000430f4、0x100043194..1ac |
+| CCM | RFC3610：key16 / nonce 7..13 / tag 4..16 偶数 / counter block=flags‖nonce‖counter_BE | 0x100043058、0x100043804 |
+| nonce13 | 常量 `{4,8}`(16B) + counter 大端 4B | makeNonce13 @0x10003fac8、常量 @0x1001e5f70 |
+| CTR/CBC-MAC block | 常量 `{2,4}`(16B) + 块序号（从 1 递增） | ctrXOR @0x10003fb74、常量 @0x1001e4f90 |
+| CBC-MAC 输出 | **16 字节**（非 4 字节） | cbcMAC @0x10003fdb8、0x10003ff44..0x1000400b8 |
+
+**nonce 前缀常量**（实证）：
+- nonce13：`04 00 00 00 00 00 00 00 08 00 00 00 00 00 00 00`
+- counter block：`02 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00`
+
+## 密钥派生（部分实证）
+
+- 使用 `CryptoKit.Insecure.SHA1`（witness @0x10000f0cc、update @0x100422f8）。
+- cfc @0x10003ec68：50B 拼接缓冲 @0x10003ee24、`prefix(16)` @0x10003eed8、
+  SHA1 更新链 4 次 @0x10003eefc/0x10003f080/0x10003f094、32B 输出缓冲 @0x10003f06c。
+- 第一段疑似 `SN.prefix(16)`、第二段 16B 零填充。
+- **推测（未定论）**：拼接顺序 `SN.prefix(16) ‖ 16B零 ‖ SN.prefix(16) ‖ appEncKey`。
+  `0x1001e1750` 桩符号因 `__DATA_CONST,__got` 无法逐指令确认是 append 还是 SHA1.update。
+  → 实车握手失败时，切换 `V3KeyDerivation.deriveAESKeyAlternative` 做 A/B。
+
+## 无实证的部分（不要照抄）
+
+- **SET_PWD / 5D 01**：V3 路径未找到；唯一 `#0x5d` @0x10003be84 是 diagnostic 字符串里的 ASCII `']'`。
+- **0x6005 帧逐字节布局**：因 Swift `Data.append` 内联未还原，需结合 `MockV3VehicleResponder.buildMock6006` 与抓包。
+- **checksum 算法**：`V3Auth.checksum` @0x100043e6c 未逐指令分析（疑累加和/异或）。
+- **MIC key 与 aesKey 是否同一把**：未见独立 MIC key，`aesKey` getter @0x10003ec08 待核对。
+
+## 寄存器与常量（实证）
+
+### defaultTwoWheeler（init @0x100015f60，池 @0x1001e4f40）
+全 board=1 / len=2 / enabled=1，共 11 个寄存器：
+`0x26 0xBD 0xB5 0x33 0xAF 0x25 0x24 0x27 0xB9 0xBA 0xB2`
+
+scooterGT3（init @0x10001649c，池 @0x1001e4f70）：
+`0x26 0xBD 0xB5 0xB9 0xBA 0xB2 0x16`(len 3)
+
+### voltageProbeCandidates（getter @0x100016ac4）
+- (board 1, 0x33, len 2) scale 0.01 "主控"
+- (board 1, 0xB1, len 2) scale 0.01
+- (board 7/6/5, 0x1A, len 2) scale 0.1 "BMS1/2/3"
+- scale 常量实证：0x1001e4fa8=0.01、0x1001e4fc8=0.1
+
+### OCV 断点表（11 点，重大修正）
+| 体系 | 池地址 | 11 点电压 |
+|---|---|---|
+| chem0（三元锂） | 0x100259690 | 3.20/3.48/3.58/3.63/3.67/3.72/3.78/3.86/3.95/4.06/4.20 |
+| chem1（磷酸铁锂） | 0x100259710 | 2.85/3.12/3.20/3.23/3.25/3.27/3.29/3.31/3.33/3.36/3.50 |
+| chem2（铅酸） | 0x100259790 | 10.5/11.4/11.75/11.98/12.16/12.32/12.48/12.64/12.80/12.98/13.2 |
+
+**SOC 锚点 = index × 10**（0,10,...,100），非 16/33/50/66/83。
+插值 `soc = base + 10*(V-Vlow)/(Vhigh-Vlow)`，下限钳 0.0001 @0x10004bd10。
+platform = 标称电压整数 48/60/72。chemistry 枚举 0/1/2。
+
+### TimingConfig.standard（init @0x1000215a8，实例 @0x1002658e0）
+```
+authTimeout=5.0        requestTimeout=0.45     pollInterval=0.04
+registerCooldown=15.0  maxRegisterCooldown=300 maxConsecutiveTimeouts=4
+maxConsecutiveMACErrors=2  reconnectBase=2.0   reconnectMax=15.0
+tftCommandTimeout=1.5  tftRetryDelay=1.5       tftMaxStartAttempts=3
+```
+对比旧值修正：registerCooldown 2→15、maxMACErrors 15→2、reconnectBase 1.5→2.0。
+
+### HeartbeatPacer 默认（@0x100006a70）
+```
+minSend=0.85  backlogRtt=850  cleanRtt=736
+drainTrigger=3  maxSkip=2(clamp3)  drainCooldown=12
+钳位：minSend≥0.2 / cooldown≥2.0
+```
+
+### BatterySettingsConfig.default（init @0x100046fb0，实例 @0x100265968）
+`scanInterval=20.0`、`capacityAh=32.0`，其余 false/0/nil。
+nominalVoltage / internalResistance 不在该结构，属 VoltageBatteryEstimator @0x10004eb0c。
+
+### NinebotRegisterSpec
+board UInt8 / register UInt8 / length UInt8（读取字节数，默认 2）/ enabled Bool（是否轮询）。

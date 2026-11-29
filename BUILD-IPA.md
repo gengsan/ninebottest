@@ -1,0 +1,67 @@
+# MzMixKit Swift 版 · 出 IPA 操作说明
+
+本工程是**全新纯 Swift/SwiftUI** 实现（对照 NinebotDash v1.4.1 反编译实证 + 2024 Mz MIX 硬件适配）。
+本机是 Windows，无 Xcode/iOS SDK，**无法本地编译**；按既定路线走**云端 macOS 编译**。
+
+## 一、为什么必须云端（本机实测结论）
+
+| 能力 | 本机状态 |
+|---|---|
+| `swiftc -parse`（语法） | ✅ 可用，25 文件全过 |
+| `swiftc -typecheck`（类型） | ❌ Windows SDK 缺 UCRT C 头（`stdlib.h`/`errno.h` 等），无法建 C 模块 |
+| SwiftUI / CoreBluetooth / CommonCrypto 模块 | ❌ 本机无 iOS 版 `.swiftmodule` |
+| 本机交叉链 iOS | ❌ Swift for Windows 的 ld64.lld 被裁剪成只支持 COFF |
+
+**旁证**：本机 v3.54 那版 MzMixKit IPA 是 Objective-C + WKWebView 壳（llvm-mingw 交叉链），不是 Swift——Swift 工程从未在本机编过。
+
+## 二、云端编译（GitHub Actions，推荐）
+
+工程已内置 `.github/workflows/build-ipa.yml`（`macos-15` runner，xcodegen → 未签名 xcodebuild → Payload 打 ipa → artifact）。
+
+步骤：
+1. 把本目录推到 GitHub 的一个新仓库（仓库根 = 本目录，含 `project.yml` 和 `.github/`）。
+   ```bash
+   cd MzMixKitSwift
+   git init && git add . && git commit -m "MzMixKit Swift v1.0"
+   git remote add origin https://github.com/<你的账号>/mzmixkit-swift.git
+   git push -u origin main
+   ```
+2. GitHub 网页 → Actions → 确认 "Build MzMixKit Unsigned IPA" 跑完（绿色）。
+3. 点进该次 run → 页面底部 Artifacts → 下载 `MzMixKit-unsigned-ipa`（zip，内含 `.ipa`）。
+4. Windows 侧用 **Sideloadly** 打开该 IPA，Apple ID 签名安装（7 天续签，流程同 v3.54）。
+
+> 触发条件：push 到 main/master，或在 Actions 页手动 "Run workflow"。
+
+## 三、Mac 本地编译（可选）
+
+```bash
+bash build-ipa.sh
+```
+前置：`brew install xcodegen`，已装 Xcode 15+。产物 `build/MzMixKit-unsigned.ipa`。
+
+## 四、本轮静态审查已修的问题
+
+| # | 问题 | 处理 |
+|---|---|---|
+| 1 | `V3SessionCipher` 原为 struct，`encryptRead` 修改 counter；`guard let cipher` 局部副本会丢递增且 let 常量不能调 mutating | 改为 `final class`（对齐 IPA 的 `V3SessionCipherC`），counter 在握手/轮询间持续递增 |
+| 2 | 脚本 CRLF / 权限 | `build-ipa.sh` 强制 LF + 0755 |
+
+其余 25 文件的括号配对、方法签名、枚举 case（含 `.handshaking`）、类型引用均已交叉核对一致。
+`@MainActor` 与 SwiftUI Binding setter / `UIView.draw` 的并发标注在 Swift 5.9 模式下是 warning，不阻断编译；
+若云端开启 strict concurrency 报错，再逐点加 `@MainActor` 或 `Task { @MainActor in ... }`。
+
+## 五、首次实车验证清单（装好后）
+
+按优先级：
+1. **V3 握手能否通过**（最高优先）——失败时按 `V3_PROTOCOL_NOTES.md` 的 A/B 清单：
+   先切 `V3KeyDerivation.deriveAESKeyAlternative`（SHA1 拼接顺序），再核对 0x6005 帧布局。
+2. 寄存器遥测：0x26 车速 / 0xB5 电量 / 0xBD 功率 / 0xB1 电压 / 0xAF 续航是否有回包。
+3. OCV 电量：11 点表 + SOC 步进 10，需按本车 20S 大单体校准 `seriesCount` / `nominalVoltage`。
+4. v1.4.1 简易导航 HUD：设置页开关切换是否即时刷新画布（纯黑大箭头 + 巨幅距离）。
+5. 投屏：**本轮未实现**（Mz MIX 拼接屏私有指令 0x71/0xF7 未定标，与 IPA 的 UDP+H.264 是两套协议）。
+
+## 六、证据边界（如实记录）
+
+- 已实证：v1.4.1 相对 v1.4.0 无 BLE 协议改动（符号 2322→2325，增量全在导航渲染）。
+- 已实证：AES-128-CCM tag=16 / SN 作 AAD / nonce 前缀 {4,8} / counter 大端 u16 / OCV 11 点步进 10 / TimingConfig 三处修正值。
+- 未实证（按实车已知流程保留，标注待校准）：SET_PWD + 5D 01 三段式逐字节布局、SHA1 拼接顺序、0x6005 帧逐字节布局、Mz MIX 拼接屏左区可写比例（默认 0.62）。

@@ -1,0 +1,29 @@
+name: MzMixKit
+options:
+  bundleIdPrefix: com.gs
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+settingGroups:
+  app:
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    PRODUCT_BUNDLE_IDENTIFIER: com.gs.mzmixkit
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+    INFOPLIST_FILE: MzMixKit/Info.plist
+    SWIFT_VERSION: "5.9"
+targets:
+  MzMixKit:
+    type: application
+    platform: iOS
+    sources:
+      - path: MzMixKit
+        excludes:
+          - Info.plist
+    settings:
+      groups: [app]
+    entitlements:
+      path: MzMixKit/MzMixKit.entitlements
+      properties: {}
