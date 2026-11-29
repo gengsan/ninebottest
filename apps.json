@@ -14,12 +14,12 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.0.0",
+          "version": "1.0.1",
           "build": 13,
           "date": "2026-11-29T16:52:45Z",
           "size": 262138,
-          "downloadURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "首个原生 Swift 版本；修复 CFBundleExecutable 缺失导致的装机失败。",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "修复点连接仪表无反馈（蓝牙权限/未开蓝牙明确提示、NUS 扫描无果自动回退全量扫描、诊断日志上主界面）；新增 App 内自更新（牛蛙剪贴板流程 + CDN 更新源）。",
           "minOSVersion": "16.0",
           "sha256": "2c68580a161340008a09292fc6feb328c30f8b3f481782c7fb551d3a7a9fe7db"
         }

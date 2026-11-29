@@ -69,23 +69,25 @@ enum UpdateCheckError: LocalizedError {
 // MARK: - UpdateChecker
 
 /// 版本检查器。默认读取仓库根的 apps.json（AltSource 格式）。
-/// 发现新版本后由 UI 层决定提示；安装通过 SideStore URL Scheme 移交，
-/// 未安装 SideStore 时降级为在 Safari 打开下载链接。
+/// 发现新版本后由 UI 层提示；安装通过「复制下载链接 → 牛蛙助手粘贴下载 → 签名安装」完成，
+/// 装有 SideStore/AltStore 时优先直接移交。
 @MainActor
 final class UpdateChecker: ObservableObject {
     @Published private(set) var isChecking = false
     @Published private(set) var availableUpdate: AvailableUpdate?
     @Published private(set) var lastError: String?
 
-    /// 仓库根的 AltSource 源。GitHub raw 地址，iPhone 原生可达。
-    static let defaultSourceURL = "https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json"
+    /// 更新源候选，按国内可达性排序：jsdelivr CDN → ghfast 镜像 → GitHub raw。
+    /// 任一成功即用，全部失败才报网络错误。
+    static let sourceCandidates = [
+        "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/apps.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
+        "https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
+    ]
 
-    private let sourceURL: String
     private let bundleID: String
 
-    init(sourceURL: String = UpdateChecker.defaultSourceURL,
-         bundleID: String = Bundle.main.bundleIdentifier ?? "com.gs.mzmixkit") {
-        self.sourceURL = sourceURL
+    init(bundleID: String = Bundle.main.bundleIdentifier ?? "com.gs.mzmixkit") {
         self.bundleID = bundleID
     }
 
@@ -121,28 +123,40 @@ final class UpdateChecker: ObservableObject {
     }
 
     private func fetchLatest() async throws -> AvailableUpdate {
-        guard let url = URL(string: sourceURL) else { throw UpdateCheckError.badURL }
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw UpdateCheckError.network("HTTP \(http.statusCode)")
+        // 依次尝试各镜像源
+        var lastNetworkError: String?
+        for candidate in Self.sourceCandidates {
+            guard let url = URL(string: candidate) else { continue }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                    lastNetworkError = "\(candidate.prefix(30))… HTTP \(http.statusCode)"
+                    continue
+                }
+                let source: AltSource
+                do {
+                    source = try JSONDecoder().decode(AltSource.self, from: data)
+                } catch {
+                    throw UpdateCheckError.parse(error.localizedDescription)
+                }
+                guard let app = source.apps.first(where: { $0.bundleIdentifier == bundleID }) else {
+                    throw UpdateCheckError.appNotFound(bundleID)
+                }
+                guard let latest = app.versions.first else { throw UpdateCheckError.noVersions }
+                return AvailableUpdate(
+                    version: latest.version,
+                    build: latest.build,
+                    downloadURL: latest.downloadURL,
+                    notes: latest.localizedDescription,
+                    sizeBytes: latest.size
+                )
+            } catch let e as UpdateCheckError {
+                throw e   // 解析/结构错误是源本身的问题，不换源重试
+            } catch {
+                lastNetworkError = error.localizedDescription
+            }
         }
-        let source: AltSource
-        do {
-            source = try JSONDecoder().decode(AltSource.self, from: data)
-        } catch {
-            throw UpdateCheckError.parse(error.localizedDescription)
-        }
-        guard let app = source.apps.first(where: { $0.bundleIdentifier == bundleID }) else {
-            throw UpdateCheckError.appNotFound(bundleID)
-        }
-        guard let latest = app.versions.first else { throw UpdateCheckError.noVersions }
-        return AvailableUpdate(
-            version: latest.version,
-            build: latest.build,
-            downloadURL: latest.downloadURL,
-            notes: latest.localizedDescription,
-            sizeBytes: latest.size
-        )
+        throw UpdateCheckError.network(lastNetworkError ?? "所有更新源均不可达")
     }
 
     // MARK: 版本比较
@@ -187,14 +201,14 @@ final class UpdateChecker: ObservableObject {
 // MARK: - 安装移交
 
 enum UpdateInstaller {
-    /// 是否有能力调起 SideStore / AltStore。
+    /// 是否有能力调起 SideStore / AltStore（装有则优先直跳）。
     static var canHandoff: Bool {
         let app = UIApplication.shared
         return app.canOpenURL(URL(string: "sidestore://")!)
             || app.canOpenURL(URL(string: "altstore://")!)
     }
 
-    /// 调起侧载工具安装远程 IPA。优先 SideStore。
+    /// 调起侧载工具安装远程 IPA（SideStore/AltStore）。
     @discardableResult
     static func handoffToSideStore(downloadURL: String) async -> Bool {
         let encoded = downloadURL.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
@@ -209,7 +223,20 @@ enum UpdateInstaller {
         return false
     }
 
-    /// 降级：在 Safari 打开下载链接（用户手动保存后用签名工具安装）。
+    /// 牛蛙助手路线：把 IPA 直链放入剪贴板，由用户到牛蛙「下载」页粘贴下载。
+    /// 牛蛙无公开 URL Scheme，无法直接调起导入，剪贴板 + 三步引导是最顺的自动化路径。
+    static func copyDownloadLink(_ url: String) {
+        UIPasteboard.general.string = url
+    }
+
+    static let niuwaGuide = """
+        已复制下载链接。请打开牛蛙助手：
+        1. 底部「下载」标签 → 粘贴链接 → 下载
+        2. 「IPA签名」中对该包签名
+        3. 点「安装」
+        """
+
+    /// 降级：在 Safari 打开下载链接（下载到「文件」后可分享给牛蛙导入）。
     @discardableResult
     static func openInSafari(downloadURL: String) async -> Bool {
         guard let url = URL(string: downloadURL) else { return false }

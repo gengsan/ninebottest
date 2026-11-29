@@ -36,8 +36,10 @@ jobs:
       - name: Stamp build number into Info.plist
         run: |
           set -euo pipefail
+          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' MzMixKit/Info.plist)
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" MzMixKit/Info.plist
-          echo "CFBundleVersion = $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' MzMixKit/Info.plist)"
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "CFBundleShortVersionString = $VER, CFBundleVersion = ${GITHUB_RUN_NUMBER}"
 
       - name: Show build settings
         run: xcodebuild -project MzMixKit.xcodeproj -scheme MzMixKit -configuration Release -showdestinations | head -40
@@ -91,18 +93,20 @@ jobs:
           DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           echo "size=$SIZE build=$BUILD_NUM sha=$SHA"
           python3 - "$SIZE" "$BUILD_NUM" "$DATE_ISO" "$SHA" <<'PY'
-          import json, sys
+          import json, sys, os
           size, build, date_iso, sha = sys.argv[1:5]
           p = "apps.json"
           with open(p, encoding="utf-8") as f:
               src = json.load(f)
           app = next(a for a in src["apps"] if a["bundleIdentifier"] == "com.gs.mzmixkit")
           ver = app["versions"][0]
+          ver["version"] = os.environ.get("APP_VERSION", ver["version"])
           ver["build"] = int(build)
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          ver["downloadURL"] = "https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa"
+          # 手机端直链走 jsdelivr CDN（GitHub raw 在国内不可达）
+          ver["downloadURL"] = "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa"
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
               f.write("\n")
@@ -122,3 +126,12 @@ jobs:
             git commit -m "chore: publish IPA to source feed [skip ci]"
             git push origin HEAD:main
           fi
+
+      # jsDelivr 缓存 IPA 与 apps.json，不清缓存手机端会拿到旧包/旧版本号
+      - name: Purge jsDelivr CDN cache
+        if: github.event_name != 'pull_request'
+        run: |
+          for path in "dist/MzMixKit-unsigned.ipa" "apps.json"; do
+            echo "purge $path:"
+            curl -s --max-time 30 "https://purge.jsdelivr.net/gh/gengsan/ninebottest@main/$path" | grep -o '"status": *"[a-z]*"' | head -1
+          done
