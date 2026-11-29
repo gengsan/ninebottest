@@ -84,7 +84,6 @@ final class UpdateChecker: ObservableObject {
         "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
         "https://raw.githubusercontent.com/gengsan/ninebottest/main/apps.json",
     ]
-
     private let bundleID: String
 
     init(bundleID: String = Bundle.main.bundleIdentifier ?? "com.gs.mzmixkit") {
@@ -201,11 +200,11 @@ final class UpdateChecker: ObservableObject {
 // MARK: - 安装移交
 
 enum UpdateInstaller {
-    /// 是否有能力调起 SideStore / AltStore（装有则优先直跳）。
+    /// 是否有任一可直接调起的安装器（用于更新弹窗按钮文案）。
     static var canHandoff: Bool {
         let app = UIApplication.shared
-        return app.canOpenURL(URL(string: "sidestore://")!)
-            || app.canOpenURL(URL(string: "altstore://")!)
+        let schemes = ["sidestore://", "altstore://", "nsk-sign://"]
+        return schemes.contains { app.canOpenURL(URL(string: $0)!) }
     }
 
     /// 调起侧载工具安装远程 IPA（SideStore/AltStore）。
@@ -223,20 +222,30 @@ enum UpdateInstaller {
         return false
     }
 
-    /// 牛蛙助手路线：把 IPA 直链放入剪贴板，由用户到牛蛙「下载」页粘贴下载。
-    /// 牛蛙无公开 URL Scheme，无法直接调起导入，剪贴板 + 三步引导是最顺的自动化路径。
+    /// 调起全能签（官方 scheme）：`nsk-sign://web?url=<IPA>`，全能签会自动下载该 IPA。
+    /// 文档：https://em.iipan.top —— 地址为 IPA 时唤起全能签并下载，之后在全能签内签名安装。
+    @discardableResult
+    static func handoffToNskSign(downloadURL: String) async -> Bool {
+        let encoded = downloadURL.addingPercentEncoding(withAllowedCharacters: .alphanumerics)
+            ?? downloadURL
+        guard let url = URL(string: "nsk-sign://web?url=\(encoded)") else { return false }
+        guard UIApplication.shared.canOpenURL(url) else { return false }
+        return await UIApplication.shared.open(url)
+    }
+
+    /// 牛蛙助手路线（兜底）：把 IPA 直链放入剪贴板，由用户到牛蛙「下载」页粘贴下载。
+    /// 牛蛙无公开 URL Scheme，剪贴板 + 三步引导是最顺的降级路径。
     static func copyDownloadLink(_ url: String) {
         UIPasteboard.general.string = url
     }
 
     static let niuwaGuide = """
-        已复制下载链接。请打开牛蛙助手：
-        1. 底部「下载」标签 → 粘贴链接 → 下载
-        2. 「IPA签名」中对该包签名
-        3. 点「安装」
+        已复制下载链接。请打开签名工具：
+        牛蛙助手：底部「下载」→ 粘贴链接下载 → IPA签名 → 安装
+        全能签：设置 → 导入文件（或资源页粘贴）→ 签名 → 安装
         """
 
-    /// 降级：在 Safari 打开下载链接（下载到「文件」后可分享给牛蛙导入）。
+    /// 降级：在 Safari 打开下载链接（下载到「文件」后可分享给签名工具导入）。
     @discardableResult
     static func openInSafari(downloadURL: String) async -> Bool {
         guard let url = URL(string: downloadURL) else { return false }
