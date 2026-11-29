@@ -32,6 +32,19 @@
 
 > 触发条件：push 到 main/master，或在 Actions 页手动 "Run workflow"。
 
+### 实测状态（2026-11-29，已跑通）
+
+- **仓库**：`https://github.com/gengsan/ninebottest`（私有仓库 MzMixKitSwift 无写权限，改用 public 的 ninebottest）
+- **CI 结果**：✅ `completed success`（run `46268009243`），iPhoneOS18.2 SDK 编译
+- **产物**：`MzMixKit-unsigned.ipa`（209KB，artifact `MzMixKit-unsigned-ipa`）
+  - arm64 Mach-O，bundle id `com.gs.mzmixkit`，minOS 16.0
+  - SHA256 `342591324960239c2b8b7ad5f791a4b7049b364d073a1dd68f7f58ec09bb9bd1`
+- **修正记录**：首编（run `46267830297`）失败 2 处类型错误，已修：
+  1. `GeoCoordMath.swift`：`GeoPoint` 内 `Self.wgs84ToGCJ02` → `GeoCoordMath.wgs84ToGCJ02`
+  2. `V3SessionCipher.swift:149`：`kCCEncrypt`/`kCCAlgorithmAES128` 显式转 `CCOperation`/`CCAlgorithm`
+- **推送凭据**：fine-grained PAT 需同时具备 `Contents: RW` + `Workflow: RW`（后者是修改 `.github/workflows/` 必需），否则 GitHub 拒绝。
+- 下载命令（需 token）：`curl -L -H "Authorization: Bearer <TOKEN>" <artifacts/<id>/zip>`
+
 ## 三、Mac 本地编译（可选）
 
 ```bash
