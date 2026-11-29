@@ -1,0 +1,28 @@
+{
+  "name": "MzMixKit Source",
+  "identifier": "com.gs.mzmixkitsource",
+  "subtitle": "九号 Mz MIX 原生仪表工具",
+  "description": "MzMixKit 原生 iOS 版的更新源。App 内检查更新与 SideStore 订阅使用同一份数据。",
+  "website": "https://github.com/gengsan/ninebottest",
+  "apps": [
+    {
+      "name": "MzMixKit",
+      "bundleIdentifier": "com.gs.mzmixkit",
+      "developerName": "GS",
+      "subtitle": "Mz MIX 免确认连接 + 遥测仪表",
+      "localizedDescription": "2024 款九号 Mz MIX 免确认键连接、V3 握手、寄存器遥测、OCV 电量与简易导航 HUD。",
+      "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "build": 1,
+          "date": "2026-11-29T21:49:00+08:00",
+          "size": 209000,
+          "downloadURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "首个原生 Swift 版本；修复 CFBundleExecutable 缺失导致的装机失败。",
+          "minOSVersion": "16.0"
+        }
+      ]
+    }
+  ]
+}
