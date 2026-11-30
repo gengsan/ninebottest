@@ -243,6 +243,18 @@ final class DashboardController: ObservableObject {
 
     // MARK: - 写寄存器（带回读验证，谨慎使用）
 
+    /// 读取某寄存器在指定时间之后的新解密明文（写回读验证用）。
+    private func plainAfter(_ key: String, _ after: Date) -> [UInt8]? {
+        if let (data, date) = lastPlainText[key], date > after { return data }
+        return nil
+    }
+
+    /// 打日志后短暂让出（保持步骤日志顺序）。
+    private func delayedLog(_ message: String) async {
+        log(message)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
+
     /// 写入并验证：读原值 → 写入 → 等 1.2s → 回读比对。任一步失败即中止。
     func writeRegisterAndVerify(board: UInt8, register: UInt8, valueLE: UInt16) {
         guard connectionState == .ready, let session, session.isReady else {
@@ -253,14 +265,6 @@ final class DashboardController: ObservableObject {
         plainLogUntil = Date().addingTimeInterval(20)
         Task { @MainActor [weak self] in
             guard let self else { return }
-            func newestPlain(after: Date) -> [UInt8]? {
-                if let (data, date) = self.lastPlainText[key], date > after { return data }
-                return nil
-            }
-            func waitAndLog(_ msg: String) async {
-                self.log(msg)
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
             // 1) 读原值
             let t0 = Date()
             guard let rd = session.buildRead(board: board, register: register) else { return }
@@ -268,14 +272,14 @@ final class DashboardController: ObservableObject {
             var before: [UInt8]? = nil
             for _ in 0..<20 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
-                if let d = newestPlain(after: t0) { before = d; break }
+                if let d = self.plainAfter(key, t0) { before = d; break }
             }
             guard let before, before.count >= 2 else {
-                await waitAndLog("写入中止：回读原值超时（寄存器可能不可读）")
+                await self.delayedLog("写入中止：回读原值超时（寄存器可能不可读）")
                 return
             }
             let beforeLE = Int(before[0]) | (Int(before[1]) << 8)
-            await waitAndLog(String(format: "原值 LE=%d（0x%04X），准备写入 %d（0x%04X）", beforeLE, beforeLE, valueLE, valueLE))
+            await self.delayedLog(String(format: "原值 LE=%d（0x%04X），准备写入 %d（0x%04X）", beforeLE, beforeLE, valueLE, valueLE))
             // 2) 写入
             guard let wr = session.buildWrite(board: board, register: register,
                                               data: [UInt8(valueLE & 0xFF), UInt8(valueLE >> 8)]) else { return }
@@ -288,10 +292,10 @@ final class DashboardController: ObservableObject {
             var after: [UInt8]? = nil
             for _ in 0..<20 {
                 try? await Task.sleep(nanoseconds: 100_000_000)
-                if let d = newestPlain(after: t1) { after = d; break }
+                if let d = self.plainAfter(key, t1) { after = d; break }
             }
             guard let after, after.count >= 2 else {
-                await waitAndLog("写入验证失败：回读超时，请重连后人工核对")
+                await self.delayedLog("写入验证失败：回读超时，请重连后人工核对")
                 return
             }
             let afterLE = Int(after[0]) | (Int(after[1]) << 8)
