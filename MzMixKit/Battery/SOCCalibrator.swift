@@ -44,17 +44,17 @@ struct SOCCalibrator {
 
     init() {
         let d = UserDefaults.standard
-        learnedOffsetPercent = min(max(d.integer(forKey: kOffset), -Self.offsetClamp), Self.offsetClamp)
-        sampleCount = d.integer(forKey: kSamples)
-        isAutoLearned = d.bool(forKey: kAuto)
+        learnedOffsetPercent = min(max(d.integer(forKey: Self.kOffset), -Self.offsetClamp), Self.offsetClamp)
+        sampleCount = d.integer(forKey: Self.kSamples)
+        isAutoLearned = d.bool(forKey: Self.kAuto)
         lastLearnedOffset = learnedOffsetPercent
     }
 
     private mutating func persist() {
         let d = UserDefaults.standard
-        d.set(learnedOffsetPercent, forKey: kOffset)
-        d.set(sampleCount, forKey: kSamples)
-        d.set(isAutoLearned, forKey: kAuto)
+        d.set(learnedOffsetPercent, forKey: Self.kOffset)
+        d.set(sampleCount, forKey: Self.kSamples)
+        d.set(isAutoLearned, forKey: Self.kAuto)
     }
 
     // MARK: - 采样与学习
