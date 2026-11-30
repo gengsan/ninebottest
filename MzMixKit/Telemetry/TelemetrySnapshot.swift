@@ -30,6 +30,8 @@ struct TelemetrySnapshot: Equatable {
     var peakRegenWatts: Double = 0
 
     var vehicleBatteryPercent: Int? = nil
+    /// 车机原始上报 SOC（校准前），校准显示值 = 原始 + 学习偏移。
+    var rawReportedBatteryPercent: Int? = nil
     var vehicleBatteryVoltage: Double? = nil
     var batterySourceKind: BatterySourceKind = .blePercent
     var batteryNominalVoltage: Int? = nil

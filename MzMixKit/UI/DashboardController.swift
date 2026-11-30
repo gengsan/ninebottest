@@ -15,6 +15,8 @@ final class DashboardController: ObservableObject {
         }
     }
     @Published var batteryConfig = BatterySettingsConfig()
+    /// 电量校准状态（设置页「电量校准」区展示）。
+    @Published var batteryCalibration = BatteryCalibrationStatus()
     @Published var amapKey: String = ""
     @Published var diagnostics: [String] = []
     @Published var navDestination: String = ""
@@ -29,6 +31,9 @@ final class DashboardController: ObservableObject {
     private var frameAccumulator = FrameAccumulator()
     private var vehicleProfile = NinebotVehicleProfile.mzMix2024
     private var estimator = VoltageBatteryEstimator()
+    /// SOC 校准器：静止时用 OCV 估算修正车机上报电量的漂移（对齐 IPA estimatedSoc）。
+    private var socCalibrator = SOCCalibrator()
+    private var latestEstimate: BatteryEstimate? = nil
     private var heartbeat = HeartbeatPacer()
     private var navEngine = CyclingNavigationEngine()
     private var amapClient: AmapWebServiceClient?
@@ -259,8 +264,8 @@ extension DashboardController: BLETransportDelegate {
                 snapshot.maxSpeedKmh = max(snapshot.maxSpeedKmh, v)
                 snapshot.avgSpeedKmh = snapshot.speedHistory.reduce(0, +) / Double(snapshot.speedHistory.count)
             case let .batteryPercent(v):
-                snapshot.vehicleBatteryPercent = v
-                snapshot.batterySourceKind = .blePercent
+                snapshot.rawReportedBatteryPercent = v
+                fuseCalibration(reported: v)
             case let .powerWatts(v):
                 snapshot.vehiclePowerWatts = v
                 snapshot.peakPowerWatts = max(snapshot.peakPowerWatts, v)
@@ -271,16 +276,70 @@ extension DashboardController: BLETransportDelegate {
                                                 powerWatts: snapshot.vehiclePowerWatts ?? 0,
                                                 config: batteryConfig,
                                                 uptime: uptime)
-                if snapshot.vehicleBatteryPercent == nil {
-                    snapshot.vehicleBatteryPercent = estimate.percent
-                    snapshot.batterySourceKind = .voltageEstimated
-                    snapshot.batteryIsEstimated = true
-                }
+                latestEstimate = estimate
                 snapshot.batteryNominalVoltage = estimate.nominalVoltage
+                fuseCalibration(reported: snapshot.rawReportedBatteryPercent)
             case let .rangeKm(v):
                 snapshot.vehicleRangeKm = v
             }
         }
+    }
+
+    /// 校准融合：上报值 + 学习偏移 = 校准显示值；无偏移时保持原逻辑。
+    private func fuseCalibration(reported: Int?) {
+        if let reported, let est = latestEstimate {
+            let status = socCalibrator.feed(reportedPercent: reported,
+                                            estimate: est,
+                                            speedKmh: snapshot.speedKmh,
+                                            powerWatts: snapshot.vehiclePowerWatts ?? 0,
+                                            config: batteryConfig,
+                                            uptime: uptime)
+            batteryCalibration = status
+            if let note = status.lastNote {
+                log(note)
+            }
+            if let calibrated = status.calibratedPercent {
+                snapshot.vehicleBatteryPercent = calibrated
+                snapshot.batterySourceKind = .blePercent
+                snapshot.batteryIsEstimated = status.learnedOffsetPercent != 0
+                return
+            }
+        }
+        // 无上报值时回退纯电压估算（1.4.1 estimatedSoc 行为）
+        if snapshot.vehicleBatteryPercent == nil, let est = latestEstimate {
+            snapshot.vehicleBatteryPercent = est.percent
+            snapshot.batterySourceKind = .voltageEstimated
+            snapshot.batteryIsEstimated = true
+        }
+    }
+
+    // MARK: - 电量校准（设置页入口）
+
+    /// 一键校准：以当前 OCV 电压估算为真值。
+    func manualCalibrateNow() {
+        guard let est = latestEstimate, let reported = snapshot.rawReportedBatteryPercent else {
+            log("电量校准失败：需要车机上报电量与电压数据，请先连接车机并等数据就绪")
+            return
+        }
+        batteryCalibration = socCalibrator.manualCalibrate(reportedPercent: reported, estimate: est)
+        let off = batteryCalibration.learnedOffsetPercent
+        if let calibrated = batteryCalibration.calibratedPercent {
+            snapshot.vehicleBatteryPercent = calibrated
+            snapshot.batterySourceKind = .blePercent
+            snapshot.batteryIsEstimated = off != 0
+        }
+        log("手动校准完成：上报 \(reported)% → 显示 \(batteryCalibration.calibratedPercent.map(String.init) ?? "--")%（偏移 \(off >= 0 ? "+" : "")\(off)%）")
+    }
+
+    /// 清除校准数据。
+    func resetCalibration() {
+        batteryCalibration = socCalibrator.reset()
+        if let raw = snapshot.rawReportedBatteryPercent {
+            snapshot.vehicleBatteryPercent = raw
+        }
+        snapshot.batteryIsEstimated = false
+        snapshot.batterySourceKind = .blePercent
+        log("校准数据已清除，恢复车机原始上报值")
     }
 
     func transport(_ transport: CoreBluetoothTransport, didFail error: Error) {

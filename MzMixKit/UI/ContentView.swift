@@ -152,7 +152,9 @@ struct ContentView: View {
             statCard("车速", value: String(format: "%.0f km/h", controller.snapshot.speedKmh),
                      color: accentColor)
             statCard("电量",
-                     value: controller.snapshot.vehicleBatteryPercent.map { "\($0)%" } ?? "--",
+                     value: controller.snapshot.vehicleBatteryPercent.map {
+                         "\($0)%\(controller.snapshot.batteryIsEstimated ? "≈" : "")"
+                     } ?? "--",
                      color: batteryColor)
             statCard("电压",
                      value: controller.snapshot.vehicleBatteryVoltage.map {

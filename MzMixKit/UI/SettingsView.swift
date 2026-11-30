@@ -94,6 +94,59 @@ struct SettingsView: View {
                             value: $controller.batteryConfig.nominalVoltage, in: 36...84, step: 12)
                 }
 
+                Section("电量校准") {
+                    let cal = controller.batteryCalibration
+                    if let reported = cal.reportedPercent {
+                        HStack {
+                            Text("车机上报")
+                            Spacer()
+                            Text("\(reported)%").monospacedDigit()
+                        }
+                        if let ocv = cal.ocvPercent {
+                            HStack {
+                                Text("电压估算（OCV）")
+                                Spacer()
+                                Text("\(ocv)%").monospacedDigit()
+                            }
+                        }
+                        if let drift = cal.driftPercent {
+                            HStack {
+                                Text("当前偏差")
+                                Spacer()
+                                Text("\(drift >= 0 ? "+" : "")\(drift)%")
+                                    .monospacedDigit()
+                                    .foregroundStyle(abs(drift) >= 8 ? Color.red : Color.secondary)
+                            }
+                        }
+                        HStack {
+                            Text("已应用偏移")
+                            Spacer()
+                            Text(cal.learnedOffsetPercent == 0
+                                 ? "无"
+                                 : "\(cal.learnedOffsetPercent >= 0 ? "+" : "")\(cal.learnedOffsetPercent)%（\(cal.sampleCount) 样本）")
+                                .monospacedDigit()
+                        }
+                        if let calibrated = cal.calibratedPercent {
+                            HStack {
+                                Text("校准后显示")
+                                Spacer()
+                                Text("\(calibrated)%").monospacedDigit().bold()
+                            }
+                        }
+                        Button("一键校准（以当前电压估算为准）") {
+                            controller.manualCalibrateNow()
+                        }
+                        Button("清除校准数据", role: .destructive) {
+                            controller.resetCalibration()
+                        }
+                    } else {
+                        Text("连接车机并等到电量/电压数据后可校准。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("原理：静止时电池开路电压接近真值，用 OCV 查表估算修正车机 BMS 的电量漂移；静止停放时自动采样，≥3 个一致样本自动学习偏移。手动校准建议停车静置 1 分钟后进行。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("诊断") {
                     ForEach(controller.diagnostics.suffix(20), id: \.self) { line in
                         Text(line).font(.caption2)
