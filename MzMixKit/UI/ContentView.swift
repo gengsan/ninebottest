@@ -6,10 +6,10 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var controller = DashboardController()
     @StateObject private var updateChecker = UpdateChecker()
-    @State private var deviceName: String = "0WDAB2416J4314"
     @State private var showSettings = false
     @State private var showNavigation = false
     @State private var showUpdateResult = false
+    @State private var showDevicePicker = false
 
     // 1.4.1 设计语言色板
     private let bgColor = Color(hex: 0x080c14)
@@ -63,6 +63,7 @@ struct ContentView: View {
             .preferredColorScheme(.dark)
             .sheet(isPresented: $showSettings) { SettingsView(controller: controller) }
             .sheet(isPresented: $showNavigation) { NavigationSheetView(controller: controller) }
+            .sheet(isPresented: $showDevicePicker) { DevicePickerSheet(controller: controller) }
         }
         .overlay(UpdatePromptView(checker: updateChecker, showResult: $showUpdateResult))
         .task {
@@ -104,7 +105,8 @@ struct ContentView: View {
                 if controller.connectionState == .ready {
                     controller.disconnect()
                 } else {
-                    controller.connect(deviceName: deviceName)
+                    // v1.1.2：改为手选蓝牙设备连接
+                    showDevicePicker = true
                 }
             } label: {
                 Label(controller.connectionState == .ready ? "断开" : "连接仪表",

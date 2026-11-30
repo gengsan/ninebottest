@@ -128,6 +128,33 @@ final class DashboardController: ObservableObject {
         transport.connect(name: deviceName)
     }
 
+    // MARK: 手选设备连接（v1.1.2）
+
+    func startDeviceScan(onDevice: @escaping (DiscoveredDevice) -> Void) {
+        transport.onDeviceDiscovered = onDevice
+        transport.startDeviceScan()
+    }
+
+    func stopDeviceScan() {
+        transport.stopDeviceScan()
+    }
+
+    func connect(device: DiscoveredDevice) {
+        log("已选择设备 \(device.name.isEmpty ? "(未命名)" : device.name)，连接中…")
+        transport.connect(identifier: device.id)
+    }
+
+    func connectLastDevice() {
+        guard let id = transport.lastDeviceIdentifier else {
+            log("暂无上次连接的设备记录")
+            return
+        }
+        log("重连上次设备…")
+        transport.connect(identifier: id)
+    }
+
+    var lastDeviceIdentifier: UUID? { transport.lastDeviceIdentifier }
+
     func disconnect() {
         stopPolling()
         transport.disconnect()

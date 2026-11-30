@@ -9,10 +9,19 @@ protocol BLETransportDelegate: AnyObject {
     func transport(_ transport: CoreBluetoothTransport, didFail error: Error)
 }
 
+/// 扫描发现的一台 BLE 设备（手选连接列表行）。
+struct DiscoveredDevice: Identifiable, Equatable {
+    let id: UUID
+    var name: String      // 可能为空（无名广播）
+    var rssi: Int
+}
+
 final class CoreBluetoothTransport: NSObject {
     weak var delegate: BLETransportDelegate?
     /// 过程日志（扫描回退、设备名等），供 UI 直接展示，避免"点了没反应"。
     var eventLog: ((String) -> Void)?
+    /// 手选模式：每发现一台设备回调一次（RSSI 变化会重复回调同 id）。
+    var onDeviceDiscovered: ((DiscoveredDevice) -> Void)?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -25,9 +34,25 @@ final class CoreBluetoothTransport: NSObject {
     private var unfilteredScan = false
     /// 用户是否点了「连接」。避免启动时 poweredOn 回调就自动扫描。
     private var wantsConnection = false
+    /// 手选模式：正在展示设备列表，didDiscover 只上报不自动连接。
+    private var pickerMode = false
+    /// 手选扫描期间发现的设备（id → peripheral），点选后直接发起 GATT 连接。
+    private var discovered: [UUID: CBPeripheral] = [:]
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
-    private var rememberedPeripheralIdentifier: UUID?
+    /// 持久化到 UserDefaults：跨启动可用「重连上次设备」。
+    private var rememberedPeripheralIdentifier: UUID? {
+        didSet {
+            if let id = rememberedPeripheralIdentifier {
+                UserDefaults.standard.set(id.uuidString, forKey: "lastDeviceIdentifier")
+            }
+        }
+    }
+
+    /// 上次成功连接的设备 id（供 UI「重连上次设备」）。
+    var lastDeviceIdentifier: UUID? {
+        UserDefaults.standard.string(forKey: "lastDeviceIdentifier").flatMap(UUID.init(uuidString:))
+    }
 
     override init() {
         super.init()
@@ -58,6 +83,48 @@ final class CoreBluetoothTransport: NSObject {
         default:
             // 仍在初始化：poweredOn 回调里会自动开始扫描
             eventLog?("蓝牙模块初始化中…")
+        }
+    }
+
+    // MARK: 手选连接（v1.1.2：用户从设备列表里挑）
+
+    /// 打开设备列表扫描：全量无过滤，发现即回调（不自动连接）。
+    func startDeviceScan() {
+        guard central.state == .poweredOn else {
+            eventLog?("蓝牙未就绪，稍后再试")
+            return
+        }
+        pickerMode = true
+        unfilteredScan = false
+        discovered.removeAll()
+        central.scanForPeripherals(withServices: nil,
+                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+        eventLog?("设备列表扫描中…（车机请通电唤醒）")
+    }
+
+    func stopDeviceScan() {
+        pickerMode = false
+        if central.isScanning { central.stopScan() }
+    }
+
+    /// 用户点选了一台设备（来自列表或「重连上次」）。
+    func connect(identifier: UUID) {
+        wantsConnection = true
+        stopDeviceScan()
+        discovered.removeAll()
+        let p = central.retrievePeripherals(withIdentifiers: [identifier]).first
+        guard let target = p else {
+            eventLog?("设备已不可用（可能已断开广播），请重新扫描")
+            delegate?.transport(self, didChangeState: .failed)
+            return
+        }
+        connect(to: target)
+        // 手选连接超时兜底（自动模式由 startScan 设置计时器）
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+            guard let self, self.peripheral != nil, !self.isReady else { return }
+            self.eventLog?("连接 15 秒未完成：设备可能离开范围，重试")
+            self.delegate?.transport(self, didChangeState: .failed)
         }
     }
 
@@ -125,6 +192,7 @@ final class CoreBluetoothTransport: NSObject {
         fallbackScanTimer?.invalidate()
         fallbackScanTimer = nil
         peripheral = p
+        rememberedPeripheralIdentifier = p.identifier
         p.delegate = self
         eventLog?("发现车机 \(p.name ?? "(无名)")，连接中…")
         delegate?.transport(self, didChangeState: .connecting)
@@ -149,13 +217,20 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         // peripheral.name 可能在广告解析前为 nil，回退到广播里的 LocalName
         let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+        if pickerMode {
+            discovered[peripheral.identifier] = peripheral
+            onDeviceDiscovered?(DiscoveredDevice(id: peripheral.identifier,
+                                                 name: name ?? "", rssi: RSSI.intValue))
+            return
+        }
         guard nameMatches(name) else { return }
         connect(to: peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         delegate?.transport(self, didChangeState: .discovering)
-        peripheral.discoverServices([NinebotNUSConstants.serviceUUID])
+        // 不过滤服务：手选的任意设备都能做服务发现，NUS 特征在 didDiscoverServices 里匹配
+        peripheral.discoverServices(nil)
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
