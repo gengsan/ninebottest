@@ -64,6 +64,11 @@ final class DashboardController: ObservableObject {
     /// 探测/写入期间明文解码日志的截止时间（避免常规轮询刷屏）。
     private var plainLogUntil = Date.distantPast
 
+    // 凭证探测（v1.1.3）：发送已知格式明文帧，抓车机原始应答
+    private var probeActive = false
+    private var probeStep = 0
+    private var probeTimer: Timer?
+
     /// 只读候选寄存器：优先 BMS 板（0x05/06/07）与 VCU/板1 的容量类寄存器段。
     private static let probeCandidates: [(UInt8, UInt8)] = {
         var list: [(UInt8, UInt8)] = []
@@ -157,7 +162,56 @@ final class DashboardController: ObservableObject {
 
     func disconnect() {
         stopPolling()
+        stopCredentialProbe()
         transport.disconnect()
+    }
+
+    // MARK: - 凭证探测（v1.1.3）
+
+    /// 依次发送 4 种已知格式的明文探测帧，间隔 1.2 秒；探测期间所有 RX 通知原样打印。
+    /// 历史依据：T1 实车证据；T2 记录中 ACK_PING 原样帧；T3/T4 为 v2.41 探路寻址（dst 0x21→0x04, src 0x3D→0x3E）。
+    func runCredentialProbe() {
+        guard transport.isReady else {
+            log("凭证探测失败：请先手选连接车机")
+            return
+        }
+        probeActive = true
+        probeStep = 0
+        log("=== 凭证探测开始：依次发 4 种明文帧，所有应答原样记录 ===")
+        sendNextProbe()
+    }
+
+    func stopCredentialProbe() {
+        probeActive = false
+        probeTimer?.invalidate()
+        probeTimer = nil
+    }
+
+    private func sendNextProbe() {
+        let probes: [(String, [UInt8])] = [
+            ("T1·V3 INIT（实车证据格式）",
+             [0x5A, 0xA5, 0x04, 0x00, 0x01, 0x5B, 0x00, 0x00, 0x00, 0x00]),
+            ("T2·老协议 PING 原样帧",
+             [0x5A, 0xA5, 0x00, 0x21, 0x3D, 0x5C, 0x01]),
+            ("T3·老协议 INIT（寻址 04→3E）",
+             [0x5A, 0xA5, 0x00, 0x04, 0x3E, 0x5B, 0x00]),
+            ("T4·老协议 PING（寻址 04→3E）",
+             [0x5A, 0xA5, 0x00, 0x04, 0x3E, 0x5C, 0x01]),
+        ]
+        guard probeActive, probeStep < probes.count else {
+            probeActive = false
+            log("=== 探测发送完毕；请把上面所有 RX 原始行发回（或说「分析日志」），我来解码 ===")
+            return
+        }
+        let (name, bytes) = probes[probeStep]
+        let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+        log("探测\(name)：TX \(bytes.count)B \(hex)")
+        transport.send(bytes)
+        probeStep += 1
+        probeTimer?.invalidate()
+        probeTimer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { [weak self] _ in
+            self?.sendNextProbe()
+        }
     }
 
     func saveCredentials(_ credentials: NinebotBLECredentials) {
@@ -417,14 +471,14 @@ extension DashboardController: BLETransportDelegate {
 
     func transport(_ transport: CoreBluetoothTransport, didReceiveData data: Data) {
         rxChunkCount += 1
-        if rxChunkCount <= 3 {
+        if rxChunkCount <= 3 || probeActive {
             let hex = data.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
             log("RX#\(rxChunkCount) \(data.count)B: \(hex)")
         }
         let frames = frameAccumulator.feed(Array(data))
         for frame in frames {
             rxFrameCount += 1
-            if rxFrameCount <= 6 {
+            if rxFrameCount <= 6 || probeActive {
                 let hex = frame.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
                 log("帧#\(rxFrameCount) \(frame.count)B: \(hex)")
             }
@@ -441,7 +495,7 @@ extension DashboardController: BLETransportDelegate {
         // 车机有字节进来但始终切不出帧 → 提示格式待校准
         if rxChunkCount == 5 && rxFrameCount == 0 {
             let hex = data.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
-            log("已收到 \(rxChunkCount) 个通知但切出 0 帧（样例 \(hex)）：车机帧格式与 5A A5+len 假设不符，请把本行发回")
+            log("已收到 \(rxChunkCount) 个通知但切出 0 帧（样例 \(hex)）：车机帧格式与两种已知假设均不符，请把本行发回")
         }
     }
 

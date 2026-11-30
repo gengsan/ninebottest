@@ -32,6 +32,12 @@ struct SettingsView: View {
                     }
                     Text("凭证只存 Keychain，不写日志、不进导出包。")
                         .font(.caption).foregroundStyle(.secondary)
+                    Button("凭证探测：发已知格式帧向车机取密钥材料") {
+                        controller.runCredentialProbe()
+                        dismiss()
+                    }
+                    Text("需先连接车机。会依次发 4 种明文探测帧，应答全部记录到日志；探测完成后回主界面看诊断行或上传日志分析。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Section("远程调试日志") {
