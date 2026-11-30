@@ -44,6 +44,11 @@ final class DashboardController: ObservableObject {
     private var navEngine = CyclingNavigationEngine()
     private var amapClient: AmapWebServiceClient?
     private var session: V3ReadOnlySession?
+    /// 凭证自动发现（v1.1.5）：连接后从 GATT 名 + 自发加密帧自动推导凭证并存 Keychain。
+    private var discovery = CredentialAutoDiscovery()
+    private var discoveryObservation = CredentialAutoDiscovery.Observation()
+    /// 是否处于「等凭证、自动发现中」状态（此时不建会话，只喂帧给发现器）。
+    private var awaitingCredentialDiscovery = false
     private var pollTimer: Timer?
     private var uptime: Double = 0
     /// 诊断采样：前几次 RX 块与前几帧打 hex 日志，供实车抓包校准（防刷屏限量）。
@@ -86,6 +91,16 @@ final class DashboardController: ObservableObject {
         transport.eventLog = { [weak self] message in
             Task { @MainActor in self?.log(message) }
         }
+        transport.onVehicleAdvertisement = { [weak self] name, mfg in
+            Task { @MainActor in
+                guard let self else { return }
+                if let name, !name.isEmpty { self.discoveryObservation.gattName = name }
+                if let mfg { self.discoveryObservation.manufacturerData = Array(mfg) }
+            }
+        }
+        discovery.eventLog = { [weak self] message in
+            Task { @MainActor in self?.log("[凭证自动发现] \(message)") }
+        }
         if let creds = KeychainCredentialStore.load() {
             amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
             log(creds.redactedSummary)
@@ -118,7 +133,8 @@ final class DashboardController: ObservableObject {
             log("[投屏] 无凭证：请先在设置页填 SN/appEnc")
             return
         }
-        let cipher = V3SessionCipher(serialNumber: creds.serialNumber, appEnc: creds.appEncInput)
+        let cipher = V3SessionCipher(serialNumber: creds.serialNumber, appEnc: creds.appEncInput,
+                                     rawAESKeyHex: creds.rawAESKeyHex)
         projector.attach(cipher: cipher)
         projector.start()
     }
@@ -220,6 +236,47 @@ final class DashboardController: ObservableObject {
     func saveCredentials(_ credentials: NinebotBLECredentials) {
         KeychainCredentialStore.save(credentials)
         log("凭证已安全存储（Keychain）")
+    }
+
+    // MARK: - 凭证自动发现（v1.1.5）
+
+    /// 用已存凭证建立 V3 会话并握手。抽成方法以便自动发现命中后立即复用。
+    private func startSessionWithStoredCredentials() {
+        guard let creds = KeychainCredentialStore.load() else { return }
+        let s = V3ReadOnlySession(credentials: creds)
+        s.attach { [weak self] bytes in self?.transport.send(bytes) }
+        s.eventLog = { [weak self] message in
+            Task { @MainActor in self?.log(message) }
+        }
+        s.onPlainText = { [weak self] board, register, data in
+            Task { @MainActor in self?.handlePlainText(board, register, data) }
+        }
+        session = s
+        connectionState = .handshaking
+        s.startHandshake()
+    }
+
+    /// 设置页手动触发：用已缓存的车机自发帧重新分析凭证。
+    func runAutoCredentialDiscovery() {
+        discoveryObservation.gattName = transport.connectedDeviceName ?? discoveryObservation.gattName
+        discoveryObservation.bleIdentifier = transport.connectedIdentifier?.uuidString ?? ""
+        guard transport.isReady else {
+            log("凭证自动发现失败：请先手选连接车机，并点亮仪表等自发加密帧")
+            return
+        }
+        log("手动触发凭证自动分析…")
+        if let hit = discovery.discover(observation: discoveryObservation) {
+            applyDiscovered(hit)
+        }
+    }
+
+    /// 命中处理：持久化凭证 + 锁定派生候选 + 立刻用它建会话握手。
+    private func applyDiscovered(_ hit: CredentialAutoDiscovery.Result) {
+        KeychainCredentialStore.save(hit.credentials)
+        V3KeyDerivation.savedCandidateIndex = hit.keyCandidateIndex
+        awaitingCredentialDiscovery = false
+        log("凭证自动分析命中并写入 Keychain（下次连接直接复用）：\(hit.method)")
+        startSessionWithStoredCredentials()
     }
 
     func saveAmapKey(_ key: String) {
@@ -448,26 +505,30 @@ extension DashboardController: BLETransportDelegate {
     func transport(_ transport: CoreBluetoothTransport, didChangeState state: NinebotBLEConnectionState) {
         connectionState = state
         if state == .ready {
-            // GATT 就绪 ≠ 握手完成：先跑 V3 三段式，成功后才开始轮询
-            let s = V3ReadOnlySession(credentials: KeychainCredentialStore.load())
-            s.attach { [weak self] bytes in self?.transport.send(bytes) }
-            s.eventLog = { [weak self] message in
-                Task { @MainActor in self?.log(message) }
-            }
-            s.onPlainText = { [weak self] board, register, data in
-                Task { @MainActor in self?.handlePlainText(board, register, data) }
-            }
-            session = s
             rxChunkCount = 0
             rxFrameCount = 0
             frameAccumulator = FrameAccumulator()
-            connectionState = .handshaking
-            s.startHandshake()
-            log("GATT 已连接（特征值就绪），开始 V3 握手；若 5 秒后仍无数据，看下方握手诊断")
+            discovery.resetFrames()
+            // 观测数据：已连接设备名即 SN 来源，BLE identifier 作 appEnc 派生候选。
+            discoveryObservation.gattName = transport.connectedDeviceName ?? discoveryObservation.gattName
+            discoveryObservation.bleIdentifier = transport.connectedIdentifier?.uuidString ?? ""
+
+            if KeychainCredentialStore.load() == nil {
+                // 无凭证：不建会话，进入自动发现，等车机自发加密帧做 MIC 验证。
+                awaitingCredentialDiscovery = true
+                session = nil
+                connectionState = .handshaking
+                log("GATT 已连接，但 Keychain 无凭证 → 自动分析凭证中（从 GATT 名提取 SN + 车机自发帧验证密钥，请点亮仪表）")
+            } else {
+                awaitingCredentialDiscovery = false
+                startSessionWithStoredCredentials()
+                log("GATT 已连接（特征值就绪），读到已存凭证，开始 V3 握手")
+            }
         }
         if state == .disconnected || state == .failed {
             stopPolling()
             session = nil
+            awaitingCredentialDiscovery = false
             snapshot.bleConnected = false
         }
     }
@@ -484,6 +545,15 @@ extension DashboardController: BLETransportDelegate {
             if rxFrameCount <= 6 || probeActive {
                 let hex = frame.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
                 log("帧#\(rxFrameCount) \(frame.count)B: \(hex)")
+            }
+            // 车机自发帧始终喂给自动发现器缓冲（手动重分析也依赖它）；
+            // 只有"等凭证"阶段才自动触发分析。
+            discovery.observe(frame: frame)
+            if awaitingCredentialDiscovery {
+                if let hit = discovery.discoverIfNeeded(observation: discoveryObservation) {
+                    applyDiscovered(hit)
+                }
+                continue
             }
             guard let session else { continue }
             let wasReady = session.isReady

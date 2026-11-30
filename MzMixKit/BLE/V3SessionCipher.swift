@@ -29,7 +29,7 @@ final class V3SessionCipher {
 
     /// candidateIndex 传 nil 时自动读取 UserDefaults 里已锁定的候选，
     /// 使握手会话与投屏会话共用同一把实车验证过的 key。
-    init(serialNumber: String, appEnc: String, candidateIndex: Int? = nil) {
+    init(serialNumber: String, appEnc: String, candidateIndex: Int? = nil, rawAESKeyHex: String? = nil) {
         let all = V3KeyDerivation.candidates(serialNumber: serialNumber, appEnc: appEnc)
         let requested = candidateIndex ?? V3KeyDerivation.savedCandidateIndex
         let idx = all.indices.contains(requested) ? requested : 0
@@ -37,7 +37,26 @@ final class V3SessionCipher {
         self.candidateLabels = all.map { "\($0.id)·\($0.label)" }
         self.candidateIds = all.map { $0.id }
         self.activeCandidateIndex = idx
-        self.aesKey = candidateKeys[idx]
+        // 自动发现命中的默认密钥优先：不走 SN+appEnc 派生，直接用保存的原始 key。
+        if let hex = rawAESKeyHex, let raw = Self.parseHexKey(hex), raw.count == 16 {
+            self.aesKey = raw
+        } else {
+            self.aesKey = candidateKeys[idx]
+        }
+    }
+
+    private static func parseHexKey(_ hex: String) -> [UInt8]? {
+        let s = hex.filter { $0.isHexDigit }
+        guard s.count == 32 else { return nil }
+        var out: [UInt8] = []
+        var i = s.startIndex
+        while i < s.endIndex {
+            let next = s.index(i, offsetBy: 2)
+            guard let b = UInt8(s[i..<next], radix: 16) else { return nil }
+            out.append(b)
+            i = next
+        }
+        return out
     }
 
     /// 构造读寄存器请求。返回 wire 帧与使用的 counter（UInt16，实证）。
@@ -160,6 +179,61 @@ final class V3SessionCipher {
         return CTR.xor(ciphertext, nonce13: nonce, key: key)
     }
 
+    /// 凭证自动发现专用：用任意 key 试验一帧的 MIC，不改任何状态。
+    /// 兼容两种 tag 长度假设——实车四帧实证是 tag 8B（帧结构 `5A A5 [len] [cipher] [tag8] [counter2]`），
+    /// v1.4.1 反汇编 CBC-MAC 输出 16B（可能是截断）。两者都试，命中任一即确认 key 正确。
+    static func verifyCapturedFrame(_ frame: [UInt8], key: [UInt8]) -> Bool {
+        guard frame.count >= 13, frame[0] == 0x5A, frame[1] == 0xA5 else { return false }
+        let n = frame.count
+        let rawCounter = (UInt16(frame[n - 2]) << 8) | UInt16(frame[n - 1])
+        guard rawCounter != 0 else { return false }
+        // 密文从 offset 3 起（byte[2] = 密文长度），tag 紧随其后，末 2B 是 counter。
+        let len = Int(frame[2])
+        guard len >= 0, 3 + len + 8 <= n - 2 else { return false }
+        let ciphertext = Array(frame[3..<(3 + len)])
+        let nonce = V3KeyDerivation.makeNonce13(counter: UInt32(rawCounter))
+
+        let tagGiven = Array(frame[(3 + len)..<(n - 2)])
+
+        // 假设 1：工程现有 CBC-MAC（截断 8B / 完整 16B）。
+        let mac16 = CBCMAC.compute(ciphertext, nonce13: nonce, key: key)
+        if tagGiven.count == 8, Array(mac16.prefix(8)) == tagGiven { return true }
+        if tagGiven == mac16 { return true }
+
+        // 假设 2：标准 RFC3610 CCM-MAC。反汇编只实证了 nonce 前缀常量 {4,8}，
+        // 逐字节 nonce 布局未定论，故把前缀的前 13B / 后 13B 都试一遍。
+        let nonceCandidates = [
+            Array(V3KeyDerivation.noncePrefix.prefix(13)),
+            Array(V3KeyDerivation.noncePrefix.suffix(13)),
+        ]
+        for nc in nonceCandidates {
+            let tag = Self.ccmMac(ciphertext, nonce: nc, key: key,
+                                  tagLength: tagGiven.count, counter: rawCounter)
+            if tag == tagGiven { return true }
+        }
+        return false
+    }
+
+    /// RFC3610 CBC-MAC：B0 = flags‖nonce‖counter_BE，逐块 AES-ECB 链，取前 tagLength 字节。
+    private static func ccmMac(_ data: [UInt8], nonce: [UInt8], key: [UInt8],
+                               tagLength: Int, counter: UInt16) -> [UInt8] {
+        let flags: UInt8 = UInt8(((tagLength - 2) / 2) << 3 | (2 - 1))  // L=2
+        var b0: [UInt8] = [flags]
+        b0 += Array(nonce.prefix(15 - 2))
+        b0 += [UInt8((counter >> 8) & 0xFF), UInt8(counter & 0xFF)]
+        var x = AESECB.encryptBlock(b0, key: key)
+        var offset = 0
+        while offset < data.count {
+            let chunk = Array(data[offset..<min(offset + 16, data.count)])
+            var block = [UInt8](repeating: 0, count: 16)
+            for (i, b) in chunk.enumerated() { block[i] = b }
+            let y = zip(x, block).map { $0 ^ $1 }
+            x = AESECB.encryptBlock(y, key: key)
+            offset += 16
+        }
+        return Array(x.prefix(max(0, min(tagLength, x.count))))
+    }
+
     /// 逐一试解全部候选 key，返回第一个 MIC 通过的候选下标；全失败返回 nil。
     /// 从当前 active 候选开始轮转，优先复用已命中项。
     func probeCandidate(for frame: [UInt8]) -> Int? {
@@ -272,6 +346,34 @@ enum V3KeyDerivation {
             KeyCandidate(id: "E", label: "SN16‖appEnc16",
                          joined: snPadded + appEncKey),
         ]
+    }
+
+    /// Ninebot 经典默认密钥候选（凭证自动发现用）。
+    /// scooterhacking/NinebotCrypto 实证：default key = MD5({2,4} 常量 ‖ 反向设备标识)，
+    /// 其中 {2,4} 常量与本固件 counterPrefix 完全相同（@0x1001e4f90），
+    /// 车机在绑定前用这把密钥加密自发帧——这是第三方工具免官方 App 取密钥的入口。
+    /// iOS 拿不到真实 BLE MAC，故用 GATT 名（即 SN ASCII）与其变体作标识。
+    static func defaultKeyCandidates(deviceName: String) -> [[UInt8]] {
+        let id = Array(deviceName.utf8)
+        guard !id.isEmpty else { return [] }
+        let reversed = Array(id.reversed())
+        let variants = [id, reversed,
+                        Array(String(deviceName.replacingOccurrences(of: "-", with: "")).utf8)]
+        var out: [[UInt8]] = []
+        for v in variants {
+            out.append(md5(counterPrefix + v))
+            out.append(md5(v + counterPrefix))
+            out.append(md5(v))
+        }
+        return out
+    }
+
+    private static func md5(_ message: [UInt8]) -> [UInt8] {
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        message.withUnsafeBytes { buffer in
+            _ = CC_MD5(buffer.baseAddress, CC_LONG(message.count), &digest)
+        }
+        return digest
     }
 
     /// 由候选拼接缓冲派生 AES key（取 SHA1 前 16B）。

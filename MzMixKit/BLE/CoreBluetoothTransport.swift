@@ -22,6 +22,8 @@ final class CoreBluetoothTransport: NSObject {
     var eventLog: ((String) -> Void)?
     /// 手选模式：每发现一台设备回调一次（RSSI 变化会重复回调同 id）。
     var onDeviceDiscovered: ((DiscoveredDevice) -> Void)?
+    /// 凭证自动发现：把匹配车机的广播 manufacturer data 透传给上层（SN/默认密钥材料来源）。
+    var onVehicleAdvertisement: ((_ name: String?, _ manufacturerData: Data?) -> Void)?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -66,6 +68,10 @@ final class CoreBluetoothTransport: NSObject {
     var isReady: Bool {
         writeCharacteristic != nil && notifyCharacteristic != nil
     }
+
+    /// 当前已连接车机的标识，供凭证自动发现用（GATT 名 = 14B SN）。
+    var connectedDeviceName: String? { peripheral?.name }
+    var connectedIdentifier: UUID? { peripheral?.identifier }
 
     func connect(name: String? = nil) {
         targetName = name
@@ -255,6 +261,7 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
                 parts.append("svc=\(uuids.map { $0.uuidString }.joined(separator: ","))")
             }
             eventLog?("车机广播 \(name ?? "(无名)") RSSI=\(RSSI.intValue) \(parts.isEmpty ? "无 service/mfg data" : parts.joined(separator: " "))")
+            onVehicleAdvertisement?(name, advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
         }
 
         if pickerMode {

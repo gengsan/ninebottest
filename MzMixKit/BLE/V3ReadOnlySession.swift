@@ -65,7 +65,8 @@ final class V3ReadOnlySession {
 
         // 密钥派生：serialNumber + appEnc（SHA1，拼接顺序见 V3KeyDerivation）
         cipher = V3SessionCipher(serialNumber: credentials.serialNumber,
-                                 appEnc: credentials.appEncInput)
+                                 appEnc: credentials.appEncInput,
+                                 rawAESKeyHex: credentials.rawAESKeyHex)
         state = .authing
         // 2) 认证请求 0x6005（实证命令号；逐字节布局待抓包校准）
         let auth = cipher!.encryptRead(board: profile.bleBoard, register: 0x60, readLength: 0x05)

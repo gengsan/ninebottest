@@ -12,6 +12,9 @@ struct NinebotBLECredentials: Codable, Equatable {
     var serialNumber: String
     /// 车机公钥 / 蓝牙密码（若已拥有）
     var scooterKey: String?
+    /// 自动发现命中的原始 AES-128 key（32 位 hex）。默认密钥路径不走 SN+appEnc 派生，
+    /// 故单独保存；下次连接 V3SessionCipher 优先用它，实现"下次直接复用"。
+    var rawAESKeyHex: String? = nil
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.deviceName == rhs.deviceName &&

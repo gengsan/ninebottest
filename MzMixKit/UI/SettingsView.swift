@@ -32,6 +32,12 @@ struct SettingsView: View {
                     }
                     Text("凭证只存 Keychain，不写日志、不进导出包。")
                         .font(.caption).foregroundStyle(.secondary)
+                    Button("自动分析凭证（连接后一键）") {
+                        controller.runAutoCredentialDiscovery()
+                        dismiss()
+                    }
+                    Text("连接车机后点此：用 GATT 名提取 SN、车机自发加密帧验证密钥，命中即自动存 Keychain，下次连接直接复用。也可不点——无凭证时连接会自动尝试。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("凭证探测：发已知格式帧向车机取密钥材料") {
                         controller.runCredentialProbe()
                         dismiss()
