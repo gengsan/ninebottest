@@ -263,7 +263,7 @@ struct DashboardRenderer {
         let cardW = w * 0.26
         let cardH = h * 0.11
         let gap: CGFloat = 8
-        let x0 = 16
+        let x0: CGFloat = 16
         let y0 = layout.topSafeInset + 8
 
         let tripKm = snapshot.tripDistanceKm
