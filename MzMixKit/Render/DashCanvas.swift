@@ -8,10 +8,15 @@ import UIKit
 protocol DashCanvas {
     func clear(color: DashColor)
     func fillRect(_ rect: DashRect, color: DashColor)
+    func fillRoundRect(_ rect: DashRect, radius: CGFloat, color: DashColor)
+    func strokeRect(_ rect: DashRect, radius: CGFloat, color: DashColor, width: CGFloat)
     func fillLinearGradient(_ rect: DashRect, from: DashColor, to: DashColor)
     func drawLine(x1: CGFloat, y1: CGFloat, x2: CGFloat, y2: CGFloat, color: DashColor, width: CGFloat)
+    func drawPolyline(_ points: [CGPoint], color: DashColor, width: CGFloat)
     func drawArc(cx: CGFloat, cy: CGFloat, radius: CGFloat,
                  startDeg: CGFloat, endDeg: CGFloat, color: DashColor, width: CGFloat)
+    func fillCircle(cx: CGFloat, cy: CGFloat, radius: CGFloat, color: DashColor)
+    func drawTriangle(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, color: DashColor)
     func drawText(_ text: String, x: CGFloat, y: CGFloat, size: CGFloat,
                   color: DashColor, align: DashTextAlign, weight: DashFontWeight)
     func drawRadialGlow(cx: CGFloat, cy: CGFloat, radius: CGFloat,
@@ -88,6 +93,51 @@ final class CoreGraphicsDashCanvas: DashCanvas {
     func fillRect(_ rect: DashRect, color: DashColor) {
         context.setFillColor(color.cgColor)
         context.fill(rect.cgRect)
+    }
+
+    func fillRoundRect(_ rect: DashRect, radius: CGFloat, color: DashColor) {
+        context.setFillColor(color.cgColor)
+        let path = CGPath(roundedRect: rect.cgRect, cornerWidth: radius,
+                          cornerHeight: radius, transform: nil)
+        context.addPath(path)
+        context.fillPath()
+    }
+
+    func strokeRect(_ rect: DashRect, radius: CGFloat, color: DashColor, width: CGFloat) {
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(width)
+        let path = CGPath(roundedRect: rect.cgRect, cornerWidth: radius,
+                          cornerHeight: radius, transform: nil)
+        context.addPath(path)
+        context.strokePath()
+    }
+
+    func fillCircle(cx: CGFloat, cy: CGFloat, radius: CGFloat, color: DashColor) {
+        context.setFillColor(color.cgColor)
+        context.fillEllipse(in: CGRect(x: cx - radius, y: cy - radius,
+                                       width: radius * 2, height: radius * 2))
+    }
+
+    func drawTriangle(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, color: DashColor) {
+        context.setFillColor(color.cgColor)
+        context.beginPath()
+        context.move(to: a)
+        context.addLine(to: b)
+        context.addLine(to: c)
+        context.closePath()
+        context.fillPath()
+    }
+
+    func drawPolyline(_ points: [CGPoint], color: DashColor, width: CGFloat) {
+        guard points.count >= 2 else { return }
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(width)
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        context.beginPath()
+        context.move(to: points[0])
+        for p in points.dropFirst() { context.addLine(to: p) }
+        context.strokePath()
     }
 
     func fillLinearGradient(_ rect: DashRect, from: DashColor, to: DashColor) {

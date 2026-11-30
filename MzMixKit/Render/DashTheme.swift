@@ -150,11 +150,17 @@ struct MzMixLayout {
     /// 整屏逻辑尺寸（IPA 5 寸仪表为 848×480；Mz MIX 左区为可写子矩形）。
     let canvasWidth: CGFloat
     let canvasHeight: CGFloat
-    /// 左侧可写区占整屏宽度比例。需实车截图校准，默认 0.62。
+    /// 是否为 App 内预览：预览铺满整块画布；投屏时才避让原厂右区。
+    let previewMode: Bool
+
+    /// 投屏时左侧可写区占整屏宽度比例。需实车截图校准，默认 0.62。
     let writableRatio: CGFloat = 0.62
 
+    /// 实际内容区（预览=全画布，投屏=左可写区）。
     var writableRect: DashRect {
-        DashRect(0, 0, canvasWidth * writableRatio, canvasHeight)
+        previewMode
+            ? DashRect(0, 0, canvasWidth, canvasHeight)
+            : DashRect(0, 0, canvasWidth * writableRatio, canvasHeight)
     }
 
     /// 顶栏避让高度
@@ -162,9 +168,25 @@ struct MzMixLayout {
     /// 底部巡航弹窗避让
     var bottomSafeInset: CGFloat { canvasHeight * 0.12 }
 
-    init(width: CGFloat = 848, height: CGFloat = 480) {
+    init(width: CGFloat = 848, height: CGFloat = 480, previewMode: Bool = false) {
         canvasWidth = width
         canvasHeight = height
+        self.previewMode = previewMode
+    }
+}
+
+/// 仪表信息密度：控制渲染多少 HUD 元素，设置页可切换。
+enum DashboardDensity: String, Codable, CaseIterable {
+    case compact = "compact"   // 极简：主速度 + 电量 + 功率条
+    case standard = "standard" // 标准：+ 顶栏 + TRIP 网格 + 电量分段
+    case full = "full"         // 丰富：+ 峰值/RANGE/功率环/指南针/倾角
+
+    var displayName: String {
+        switch self {
+        case .compact: return "极简"
+        case .standard: return "标准"
+        case .full: return "丰富"
+        }
     }
 }
 
@@ -176,12 +198,20 @@ struct DashboardRenderer {
     var layout: MzMixLayout
     var navHUD: NavigationHUDState?
     var navSimpleMode: Bool = false
+    /// 信息密度（v1.0.9 新增，App 预览可切丰富度）。
+    var density: DashboardDensity = .full
 
-    func render(snapshot: TelemetrySnapshot, on canvas: DashCanvas) {
+    func render(snapshot: TelemetrySnapshot, on canvas: DashCanvas, now: Date = Date()) {
         switch theme.spec.composition {
-        case .clean: drawDaylight(snapshot: snapshot, on: canvas)
-        case .centerGauge: drawCenterGauge(snapshot: snapshot, on: canvas)
-        case .rightSpeed: drawRightSpeed(snapshot: snapshot, on: canvas)
+        case .clean: drawDaylight(snapshot: snapshot, on: canvas, now: now)
+        case .centerGauge: drawCenterGauge(snapshot: snapshot, on: canvas, now: now)
+        case .rightSpeed: drawRightSpeed(snapshot: snapshot, on: canvas, now: now)
+        }
+
+        // 丰富 HUD 信息层（密度控制在各构图内部按 density 调用）。
+        if density != .compact, theme.spec.composition != .clean {
+            drawTopBar(snapshot: snapshot, p: theme.spec.palette, now: now, on: canvas)
+            drawTripGrid(snapshot: snapshot, p: theme.spec.palette, on: canvas)
         }
 
         if let nav = navHUD, nav.isActive {
@@ -189,6 +219,94 @@ struct DashboardRenderer {
                 drawAeroSimpleNavViewport(canvas: canvas, nav: nav, snapshot: snapshot)
             } else {
                 drawNavHUD(canvas: canvas, nav: nav)
+            }
+        }
+    }
+
+    // MARK: - 丰富 HUD 元素层（v1.0.9）
+
+    /// 顶栏：时钟 / 蓝牙 / GPS / READY / TCS（对齐 1.4.1 FULL TOP BAR）。
+    private func drawTopBar(snapshot: TelemetrySnapshot, p: ThemePalette,
+                            now: Date, on c: DashCanvas) {
+        let w = layout.writableRect.width
+        let h = layout.writableRect.height
+        let inset = layout.topSafeInset
+        let cal = Calendar.current
+        let time = cal.component(.hour, from: now)
+        let minute = cal.component(.minute, from: now)
+        c.drawText(String(format: "%02d:%02d", time, minute),
+                   x: 16, y: inset * 0.62, size: 22,
+                   color: p.text, align: .left, weight: .bold)
+
+        var x = w - 16
+        // 右侧状态胶囊：READY / BLE / GPS
+        let badges: [(String, Bool)] = [
+            ("GPS", snapshot.hasGPSFix),
+            ("BLE", snapshot.bleConnected),
+            ("READY", snapshot.vehicleMainPowerOn ?? false),
+        ]
+        for (label, active) in badges.reversed() {
+            let bw: CGFloat = label.count > 3 ? 62 : 44
+            let box = DashRect(x - bw, inset * 0.28, bw - 6, inset * 0.42)
+            c.fillRoundRect(box, radius: 5, color: active ? p.accent.withAlpha(0.22) : p.arcTrack.withAlpha(0.5))
+            c.drawText(label, x: x - bw / 2 - 3, y: box.y + box.height * 0.72, size: 11,
+                       color: active ? p.accent : p.muted, align: .center, weight: .medium)
+            x -= bw + 4
+        }
+        _ = h
+    }
+
+    /// TRIP 数据网格：里程 / 均速 / 峰值功率 / 续航（对齐 1.4.1 TRIP 区）。
+    private func drawTripGrid(snapshot: TelemetrySnapshot, p: ThemePalette, on c: DashCanvas) {
+        let w = layout.writableRect.width
+        let h = layout.writableRect.height
+        let cardW = w * 0.26
+        let cardH = h * 0.11
+        let gap: CGFloat = 8
+        let x0 = 16
+        let y0 = layout.topSafeInset + 8
+
+        let tripKm = snapshot.tripDistanceKm
+        let items: [(String, String)] = [
+            ("TRIP", tripKm > 0 ? String(format: "%.1f km", tripKm) : "--"),
+            ("AVG", snapshot.avgSpeedKmh > 0 ? String(format: "%.0f km/h", snapshot.avgSpeedKmh) : "--"),
+            ("PEAK", snapshot.peakPowerWatts > 0 ? String(format: "%.0f W", snapshot.peakPowerWatts) : "--"),
+        ]
+        for (i, item) in items.enumerated() {
+            let box = DashRect(x0, y0 + CGFloat(i) * (cardH + gap), cardW, cardH)
+            c.fillRoundRect(box, radius: 8, color: p.arcTrack.withAlpha(0.42))
+            c.strokeRect(box, radius: 8, color: p.tick.withAlpha(0.5), width: 1)
+            c.drawText(item.0, x: box.x + 10, y: box.y + 15, size: 10,
+                       color: p.muted, align: .left, weight: .medium)
+            c.drawText(item.1, x: box.x + 10, y: box.y + box.height - 8, size: 17,
+                       color: p.text, align: .left, weight: .bold)
+        }
+
+        // 丰富档：右侧追加电量分段条 + 峰值回收
+        if density == .full {
+            let bx = w - 16 - w * 0.24
+            let by = y0
+            let bw = w * 0.24
+            c.drawText("BMS / SOC", x: bx, y: by + 12, size: 10,
+                       color: p.muted, align: .left, weight: .medium)
+            let cells = 10
+            let cw = (bw - CGFloat(cells - 1) * 3) / CGFloat(cells)
+            let pct = snapshot.vehicleBatteryPercent ?? 0
+            let lit = Int(round(Double(cells) * Double(pct) / 100))
+            for i in 0..<cells {
+                let cell = DashRect(bx + CGFloat(i) * (cw + 3), by + 18, cw, 14)
+                c.fillRoundRect(cell, radius: 2,
+                                color: i < lit ? batteryColor(p, percent: pct) : p.arcTrack.withAlpha(0.6))
+            }
+            if snapshot.peakRegenWatts < 0 {
+                c.drawText(String(format: "REGEN %.0f W", snapshot.peakRegenWatts),
+                           x: bx + bw, y: by + 46, size: 12,
+                           color: .hex(0x10b981), align: .right, weight: .medium)
+            }
+            if let range = snapshot.vehicleRangeKm {
+                c.drawText(String(format: "RANGE %.0f km", range),
+                           x: bx + bw, y: by + 66, size: 12,
+                           color: p.text, align: .right, weight: .medium)
             }
         }
     }
@@ -227,7 +345,7 @@ struct DashboardRenderer {
 
     // MARK: - 中央表盘构图
 
-    private func drawCenterGauge(snapshot: TelemetrySnapshot, on c: DashCanvas) {
+    private func drawCenterGauge(snapshot: TelemetrySnapshot, on c: DashCanvas, now: Date) {
         let spec = theme.spec
         let p = spec.palette
         let w = layout.writableRect.width
@@ -277,6 +395,10 @@ struct DashboardRenderer {
         c.drawText("km/h", x: cx, y: cy + h * 0.14, size: 17,
                    color: p.muted, align: .center, weight: .regular)
 
+        if density == .full {
+            drawPowerRing(snapshot: snapshot, p: p, w: w, h: h, on: c)
+            drawCompass(snapshot: snapshot, p: p, w: w, h: h, on: c)
+        }
         if spec.showSparkline {
             drawSparkline(snapshot: snapshot, p: p, w: w, h: h, on: c)
         }
@@ -286,7 +408,7 @@ struct DashboardRenderer {
 
     // MARK: - 右侧大字速度构图
 
-    private func drawRightSpeed(snapshot: TelemetrySnapshot, on c: DashCanvas) {
+    private func drawRightSpeed(snapshot: TelemetrySnapshot, on c: DashCanvas, now: Date) {
         let spec = theme.spec
         let p = spec.palette
         let w = layout.writableRect.width
@@ -325,6 +447,10 @@ struct DashboardRenderer {
                        color: p.muted, align: .center, weight: .regular)
         }
 
+        if density == .full {
+            drawPowerRing(snapshot: snapshot, p: p, w: w, h: h, on: c)
+            drawCompass(snapshot: snapshot, p: p, w: w, h: h, on: c)
+        }
         if spec.showSparkline {
             drawSparkline(snapshot: snapshot, p: p, w: w, h: h, on: c)
         }
@@ -348,6 +474,74 @@ struct DashboardRenderer {
     }
 
     // MARK: - 公共组件
+
+    /// 功率环：右下角小环，显示瞬时功率占 3kW 量程比例，中心 W 数。
+    private func drawPowerRing(snapshot: TelemetrySnapshot, p: ThemePalette,
+                               w: CGFloat, h: CGFloat, on c: DashCanvas) {
+        let cx = w * 0.80
+        let cy = h * 0.76
+        let r = min(w, h) * 0.085
+        c.drawArc(cx: cx, cy: cy, radius: r, startDeg: -90, endDeg: 270,
+                  color: p.arcTrack.withAlpha(0.7), width: 6)
+        let power = snapshot.powerReading.watts
+        let fraction = min(max(abs(power) / 3000, 0), 1)
+        if fraction > 0.005 {
+            c.drawArc(cx: cx, cy: cy, radius: r, startDeg: -90,
+                      endDeg: -90 + 360 * fraction,
+                      color: power < 0 ? .hex(0x10b981) : p.accent, width: 6)
+        }
+        let wText = power >= 1000
+            ? String(format: "%.1fk", power / 1000)
+            : String(format: "%.0f", power)
+        c.drawText(wText, x: cx, y: cy + 4, size: 20,
+                   color: p.text, align: .center, weight: .bold)
+        c.drawText("W", x: cx, y: cy + 20, size: 11,
+                   color: p.muted, align: .center, weight: .regular)
+    }
+
+    /// 指南针 + 倾角条：航向度数（有 GPS 时）与车身倾斜指示。
+    private func drawCompass(snapshot: TelemetrySnapshot, p: ThemePalette,
+                             w: CGFloat, h: CGFloat, on c: DashCanvas) {
+        let cx = w * 0.80
+        let cy = h * 0.50
+        let r = min(w, h) * 0.055
+        c.fillCircle(cx: cx, cy: cy, radius: r + 4, color: p.arcTrack.withAlpha(0.4))
+        c.strokeRect(DashRect(cx - r, cy - r, r * 2, r * 2), radius: r,
+                     color: p.tick.withAlpha(0.7), width: 1)
+        // 方位刻度
+        let dirs = ["N", "E", "S", "W"]
+        for (i, d) in dirs.enumerated() {
+            let ang = -90 + CGFloat(i) * 90
+            let rad = ang * .pi / 180
+            c.drawText(d, x: cx + (r + 11) * cos(rad), y: cy + (r + 11) * sin(rad) + 4,
+                       size: 9, color: p.muted, align: .center, weight: .medium)
+        }
+        // 指针（航向；无 GPS 时指向 N 且弱化）
+        let heading = CGFloat(snapshot.hasGPSFix ? snapshot.headingDegrees : 0)
+        let rad = (heading - 90) * .pi / 180
+        let tip = CGPoint(x: cx + r * 0.75 * cos(rad), y: cy + r * 0.75 * sin(rad))
+        let tail = CGPoint(x: cx - r * 0.5 * cos(rad), y: cy - r * 0.5 * sin(rad))
+        let perp = CGPoint(x: -sin(rad) * 4, y: cos(rad) * 4)
+        c.drawTriangle(tip,
+                       CGPoint(x: tail.x + perp.x, y: tail.y + perp.y),
+                       CGPoint(x: tail.x - perp.x, y: tail.y - perp.y),
+                       color: snapshot.hasGPSFix ? p.accent2 : p.tick)
+        c.fillCircle(cx: cx, cy: cy, radius: 2, color: p.text)
+
+        // 倾角条（左右倾斜）：中心零点 + 两侧刻度
+        let lean = snapshot.leanAngleDeg
+        let barW = w * 0.13
+        let barX = cx - barW / 2
+        let barY = cy + r + 22
+        c.fillRect(DashRect(barX, barY, barW, 3), color: p.arcTrack.withAlpha(0.7))
+        c.fillRect(DashRect(cx - 0.5, barY - 3, 1, 9), color: p.tick)
+        if abs(lean) > 0.5 {
+            let frac = min(max(lean / 45, -1), 1)
+            let len = barW / 2 * CGFloat(frac)
+            c.fillRect(DashRect(frac >= 0 ? cx : cx + len, barY, abs(len), 3),
+                       color: abs(lean) > 30 ? p.danger : p.accent2)
+        }
+    }
 
     /// 速度曲线（近 30 拍），底部窄幅折线
     private func drawSparkline(snapshot: TelemetrySnapshot, p: ThemePalette,
@@ -409,7 +603,7 @@ struct DashboardRenderer {
 
     // MARK: - Daylight（高对比白天可读）
 
-    private func drawDaylight(snapshot: TelemetrySnapshot, on c: DashCanvas) {
+    private func drawDaylight(snapshot: TelemetrySnapshot, on c: DashCanvas, now: Date) {
         let p = ThemePalette.daylight
         let w = layout.writableRect.width
         let h = layout.writableRect.height

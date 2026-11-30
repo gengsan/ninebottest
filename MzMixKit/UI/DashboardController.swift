@@ -8,6 +8,10 @@ final class DashboardController: ObservableObject {
     @Published var connectionState: NinebotBLEConnectionState = .idle
     @Published var snapshot = TelemetrySnapshot()
     @Published var theme: DashboardTheme = .aeroNav
+    /// 仪表信息密度（预览可切 极简/标准/丰富）。
+    @Published var dashboardDensity: DashboardDensity = .full {
+        didSet { UserDefaults.standard.set(dashboardDensity.rawValue, forKey: "dashboardDensity") }
+    }
     @Published var navSimpleModeEnabled: Bool = false {
         didSet {
             // 简易模式切换时立即重绘当前帧（静止也刷新车机画面）
@@ -81,6 +85,8 @@ final class DashboardController: ObservableObject {
         }
         amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
         navSimpleModeEnabled = UserDefaults.standard.bool(forKey: "navSimpleModeEnabled")
+        if let raw = UserDefaults.standard.string(forKey: "dashboardDensity"),
+           let saved = DashboardDensity(rawValue: raw) { dashboardDensity = saved }
         log("App 启动：设备ID \(uploader.deviceIDForDisplay) · v\(UpdateChecker.currentVersion()) b\(UpdateChecker.currentBuild())")
     }
 
@@ -197,6 +203,11 @@ final class DashboardController: ObservableObject {
 
     private func tick() {
         uptime += 0.1
+        // 行程累计（供 TRIP / AVG HUD 元素显示）
+        if snapshot.speedKmh > 0.5 {
+            snapshot.tripDistanceKm += snapshot.speedKmh * (0.1 / 3600)
+            snapshot.tripDurationSec += 0.1
+        }
         guard connectionState == .ready else { return }
         guard let session, session.isReady else { return }
         guard heartbeat.shouldSend(rttMs: nil) else { return }

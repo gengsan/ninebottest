@@ -81,12 +81,20 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section("主题") {
+                Section("仪表主题") {
                     Picker("仪表主题", selection: $controller.theme) {
                         ForEach(DashboardTheme.allCases, id: \.self) { theme in
                             Text(theme.displayName).tag(theme)
                         }
                     }
+                    Picker("信息密度", selection: $controller.dashboardDensity) {
+                        ForEach(DashboardDensity.allCases, id: \.self) { d in
+                            Text(d.displayName).tag(d)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("丰富：顶栏时钟/BLE/GPS/READY、TRIP/均速/峰值、电量分段、功率环、指南针与倾角；标准：顶栏+TRIP；极简：仅主速度。")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Section("电量估算") {
