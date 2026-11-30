@@ -30,23 +30,33 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
-      # build 22 教训：runner 镜像漂移导致 Xcode 16.2 缺 iOS 18.2 平台。
-      # 先探测目标平台可用再锁定，不可用则回退 runner 默认 Xcode。
-      - name: Select Xcode with working iOS platform
+      # build 22/31 教训：runner 镜像漂移，锁定的 Xcode 与其 SDK 平台版本不匹配
+      # （选中 Xcode 16.2 但 iOS 18.2 platform 未装 → Any iOS Device 找不到 destination）。
+      # -showdestinations 只列目标、不校验平台，探测会假成功。改用 xcrun 校验 SDK 真实存在。
+      # 策略：优先 runner 默认 Xcode（平台最齐全），逐个验证 iphoneos SDK 可用，取第一个可用的。
+      - name: Select Xcode with working iOS SDK
         run: |
-          pick() {
-            sudo xcode-select -s "$1" || return 1
-            xcodebuild -project MzMixKit.xcodeproj -scheme MzMixKit -configuration Release \
-              -destination 'generic/platform=iOS' -showdestinations >/dev/null 2>&1
+          sdk_ok() {
+            local p="$1"
+            [ -d "$p" ] || return 1
+            sudo xcode-select -s "$p" 2>/dev/null || return 1
+            local sdk
+            sdk=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || return 1
+            [ -d "$sdk" ] || return 1
+            echo "  SDK OK: $(xcodebuild -version | head -1) -> $sdk"
+            return 0
           }
-          if pick /Applications/Xcode_16.2.app; then
-            echo "Using Xcode 16.2"
-          elif pick /Applications/Xcode_16.1.app; then
-            echo "Using Xcode 16.1"
-          else
-            sudo xcode-select -s /Applications/Xcode_16.4.app 2>/dev/null || sudo xcode-select -s /Applications/Xcode.app || true
-            echo "Falling back to: $(xcodebuild -version | head -1)"
-          fi
+          SELECTED=""
+          # 优先 runner 默认，再按版本尝试
+          for app in /Applications/Xcode.app /Applications/Xcode_16.4.app \
+                     /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app \
+                     /Applications/Xcode_16.1.app; do
+            if sdk_ok "$app"; then
+              SELECTED="$app"
+              break
+            fi
+          done
+          [ -n "$SELECTED" ] && echo "Using: $SELECTED" || echo "WARNING: no verified Xcode, using current selection"
           xcodebuild -version
           xcodebuild -project MzMixKit.xcodeproj -scheme MzMixKit -configuration Release \
             -destination 'generic/platform=iOS' -showdestinations | head -20
