@@ -70,7 +70,7 @@ final class V3ReadOnlySession {
         // 2) 认证请求 0x6005（实证命令号；逐字节布局待抓包校准）
         let auth = cipher!.encryptRead(board: profile.bleBoard, register: 0x60, readLength: 0x05)
         send(auth.wire)
-        eventLog?("握手帧已发出：INIT 0x5B + 认证 0x6005（counter=\(auth.counter)，密钥候选 \(cipher.candidateLabel)，\(V3KeyDerivation.savedCandidateIndex == 0 ? "默认" : "已锁定")）")
+        eventLog?("握手帧已发出：INIT 0x5B + 认证 0x6005（counter=\(auth.counter)，密钥候选 \(cipher!.candidateLabel)，\(V3KeyDerivation.savedCandidateIndex == 0 ? "默认" : "已锁定")）")
     }
 
     /// 收到一帧后推进状态机，返回解码出的遥测键值（握手帧返回空）。
