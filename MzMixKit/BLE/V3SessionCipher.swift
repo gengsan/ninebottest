@@ -78,6 +78,43 @@ final class V3SessionCipher {
         return (wire, c)
     }
 
+    /// TFT 投屏命令帧（实证：1.4.1 encryptTFTProjectionCommand @0x10003c1a4）。
+    ///
+    /// 明文帧头：`5A A5 <len> 3E <board> 71 <idx> <payload...>`。
+    /// - 第 4 字节固定 0x3E（TFT 目标板标识，反汇编 strb #0x3e @0x10003c33c）
+    /// - cmd 固定 0x71（strb #0x71 @0x10003c348）
+    /// - idx 由 command 决定：==3 → 0x30，==4 → 0xFF，其余 → 0x00
+    ///   （csel/csinv @0x10003c350..364，对应日志串 idx=0x00/0x30/0xFF）
+    /// - len 只计 payload + idx（与 FrameAccumulator 实证一致）
+    /// - 加密复用 V3 CTR + CBC-MAC，counter 为投屏独立链（stats 内独立 counter）
+    ///
+    /// 注意：counter 起始值、command→payload 逐字节映射仍是推测，需实车日志校准。
+    /// 所有帧 hex 都会打进诊断日志供 A/B 对照。
+    func encryptTFTProjectionCommand(board: UInt8, command: UInt8,
+                                     payload: [UInt8] = []) -> (wire: [UInt8], counter: UInt16) {
+        projectionCounter &+= 1
+        let c = projectionCounter
+
+        let idx: UInt8 = command == 3 ? 0x30 : (command == 4 ? 0xFF : 0x00)
+        var plaintext: [UInt8] = [0x3E, board, 0x71, idx]
+        plaintext += payload
+        if plaintext.count < 7 { plaintext += [UInt8](repeating: 0, count: 7 - plaintext.count) }
+
+        let nonce = V3KeyDerivation.makeNonce13(counter: UInt32(c))
+        let ciphertext = CTR.xor(plaintext, nonce13: nonce, key: aesKey)
+        let mac = CBCMAC.compute(ciphertext, nonce13: nonce, key: aesKey)
+
+        var wire: [UInt8] = [0x5A, 0xA5]
+        let payloadCount = ciphertext.count + mac.count + 2
+        wire += [UInt8(payloadCount & 0xFF), UInt8(payloadCount >> 8)]
+        wire += ciphertext
+        wire += mac
+        wire += [UInt8((c >> 8) & 0xFF), UInt8(c & 0xFF)]   // 末尾 2B counter 大端
+        return (wire, c)
+    }
+
+    private var projectionCounter: UInt16 = 0
+
     /// 解密读应答帧。实证：长度>=13、5A A5 开头、末尾 2B counter 大端非 0。
     func decryptFrame(_ frame: [UInt8]) throws -> [UInt8] {
         guard frame.count >= 13, frame[0] == 0x5A, frame[1] == 0xA5 else {

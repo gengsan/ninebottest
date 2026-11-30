@@ -12,6 +12,10 @@ struct SettingsView: View {
     @State private var writeValue: String = ""
     @State private var writeArmed: Bool = false
     @State private var showWriteConfirm: Bool = false
+    @State private var tftTargetIP: String = TFTProjectionConfig().targetIP
+    @State private var tftVideoPort: String = String(TFTProjectionConfig().videoPort)
+    @State private var tftFPS: Int = TFTProjectionConfig().fps
+    @State private var tftBitrate: Double = Double(TFTProjectionConfig().bitrateKbps)
 
     var body: some View {
         NavigationStack {
@@ -60,6 +64,47 @@ struct SettingsView: View {
                         }
                     }
                     Text("日志 3 秒一批实时上传，凭证永不进日志。电脑浏览器打开查看页即可看到本机 BLE 连接全过程，用于远程定位问题。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("TFT 投屏到车机（实验性）") {
+                    HStack {
+                        Text("状态").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(controller.projector.state.displayName)
+                            .foregroundStyle(controller.projector.state == .streaming ? .green :
+                                             controller.projector.state == .failed ? .red : .secondary)
+                    }
+                    TextField("车机 IP", text: $tftTargetIP)
+                        .keyboardType(.numbersAndPunctuation)
+                    TextField("视频端口（默认 5012）", text: $tftVideoPort)
+                        .keyboardType(.numberPad)
+                    HStack {
+                        Text("帧率 \(tftFPS) FPS")
+                        Slider(value: Binding(get: { Double(tftFPS) },
+                                              set: { tftFPS = Int($0) }), in: 5...30, step: 1)
+                    }
+                    HStack {
+                        Text("码率 \(Int(tftBitrate)) kbps")
+                        Slider(value: $tftBitrate, in: 200...4000, step: 100)
+                    }
+                    if controller.projector.state == .streaming {
+                        Button("停止投屏", role: .destructive) { controller.stopProjection() }
+                    } else {
+                        Button("开始投屏") {
+                            let port = UInt16(tftVideoPort) ?? 5012
+                            controller.projector.configure(
+                                targetIP: tftTargetIP, videoPort: port,
+                                fps: tftFPS, bitrate: Int(tftBitrate))
+                            controller.startProjection()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    if !controller.projector.stats.isEmpty {
+                        Text(controller.projector.stats)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("iPhone 需先手动连上车机 WiFi（iOS 不允许 App 静默连指定 WiFi）。投屏参数/协议仍在实车校准中，全部过程会打进远程日志供分析。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -205,6 +250,11 @@ struct SettingsView: View {
                     serialNumber = creds.serialNumber
                 }
                 logServerURL = controller.uploader.uploadURL
+                let cfg = controller.projector.config
+                tftTargetIP = cfg.targetIP
+                tftVideoPort = String(cfg.videoPort)
+                tftFPS = cfg.fps
+                tftBitrate = Double(cfg.bitrateKbps)
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

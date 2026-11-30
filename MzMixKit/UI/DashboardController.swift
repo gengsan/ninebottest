@@ -32,6 +32,8 @@ final class DashboardController: ObservableObject {
     let transport = CoreBluetoothTransport()
     /// 调试日志实时上传（可在设置页开关/改地址）。
     let uploader = DiagnosticUploader()
+    /// TFT 投屏（实验性，参数全可配、全日志，需实车校准）。
+    let projector = TFTProjector()
     private var frameAccumulator = FrameAccumulator()
     private var vehicleProfile = NinebotVehicleProfile.mzMix2024
     private var estimator = VoltageBatteryEstimator()
@@ -88,6 +90,36 @@ final class DashboardController: ObservableObject {
         if let raw = UserDefaults.standard.string(forKey: "dashboardDensity"),
            let saved = DashboardDensity(rawValue: raw) { dashboardDensity = saved }
         log("App 启动：设备ID \(uploader.deviceIDForDisplay) · v\(UpdateChecker.currentVersion()) b\(UpdateChecker.currentBuild())")
+
+        // TFT 投屏闭包注入（画面 = 手机所见，BLE 帧走现有传输层，日志镜像到远程）
+        projector.sendBLEFrame = { [weak self] bytes in self?.transport.send(bytes) }
+        projector.renderFrame = { [weak self] in
+            guard let self else { return nil }
+            return DashboardCanvasView.renderOffscreen(
+                controller: self,
+                width: self.projector.config.width,
+                height: self.projector.config.height)
+        }
+        projector.log = { [weak self] message in
+            Task { @MainActor in self?.log("[投屏] \(message)") }
+        }
+    }
+
+    // MARK: - TFT 投屏
+
+    /// 启动投屏。投屏 BLE 帧用独立 cipher（counter 链独立），凭证来自 Keychain。
+    func startProjection() {
+        guard let creds = KeychainCredentialStore.load() else {
+            log("[投屏] 无凭证：请先在设置页填 SN/appEnc")
+            return
+        }
+        let cipher = V3SessionCipher(serialNumber: creds.serialNumber, appEnc: creds.appEncInput)
+        projector.attach(cipher: cipher)
+        projector.start()
+    }
+
+    func stopProjection() {
+        projector.stop()
     }
 
     // MARK: - 连接控制
