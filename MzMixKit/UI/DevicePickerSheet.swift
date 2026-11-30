@@ -161,12 +161,10 @@ struct DevicePickerSheet: View {
     // MARK: - 信号强度
 
     private func signalColor(_ rssi: Int) -> Color {
-        switch rssi {
-        case (>-60): return Color(hex: 0x10b981)
-        case (-75..<(-60)): return Color(hex: 0x0ea5e9)
-        case (-90..<(-75)): return Color(hex: 0xf59e0b)
-        default: return Color(hex: 0xf87171)
-        }
+        if rssi >= -60 { return Color(hex: 0x10b981) }        // 极强
+        if rssi >= -75 { return Color(hex: 0x0ea5e9) }        // 强
+        if rssi >= -90 { return Color(hex: 0xf59e0b) }        // 中
+        return Color(hex: 0xf87171)                            // 弱
     }
 
     // MARK: - 数据
