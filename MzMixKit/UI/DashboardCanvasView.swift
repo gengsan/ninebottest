@@ -36,9 +36,9 @@ struct DashboardCanvasView: UIViewRepresentable {
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
         ]
-        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
-                                  kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb),
-              let pixelBuffer = pb else { return nil }
+        let createStatus = CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                               kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
+        guard createStatus == kCVReturnSuccess, let pixelBuffer = pb else { return nil }
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }

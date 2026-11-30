@@ -22,7 +22,7 @@ final class UDPStreamSocket {
         addr.sin_addr.s_addr = INADDR_ANY
         let ok = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
             }
         }
         guard ok else { close(); return false }
