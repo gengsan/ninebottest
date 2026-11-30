@@ -15,13 +15,13 @@
       "versions": [
         {
           "version": "1.1.1",
-          "build": 35,
-          "date": "2026-11-30T12:47:00Z",
+          "build": 33,
+          "date": "2026-11-30T12:48:15Z",
           "size": 413079,
-          "downloadURL": "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/v1.1.1-b35/MzMixKit-unsigned.ipa",
+          "downloadURL": "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/v1.1.1-b33/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复点连接仪表无反馈（蓝牙权限/未开蓝牙明确提示、NUS 扫描无果自动回退全量扫描、诊断日志上主界面）；新增 App 内自更新（牛蛙剪贴板流程 + CDN 更新源）。",
           "minOSVersion": "16.0",
-          "sha256": "ae019a845e814d09864757bff68f87ff06de29200f988271fde0574dc39ac57f"
+          "sha256": "ac06a8ec1524d52defe6189c7aafa52fe94cdea012c9ff377723b0c3e13b58b4"
         }
       ]
     }
