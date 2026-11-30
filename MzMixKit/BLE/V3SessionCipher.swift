@@ -17,11 +17,27 @@ import CommonCrypto
 /// 引用类型（对齐 IPA 的 `V3SessionCipherC` class）：counter 需在握手与多次轮询间持续递增，
 /// 值类型会让 `guard let cipher` 的局部副本丢失递增状态。
 final class V3SessionCipher {
-    private let aesKey: [UInt8]
+    /// 当前生效的 key（可被 probeCandidate + lockCandidate 切换）。
+    private var aesKey: [UInt8]
+    /// 全部候选 key / 说明，按反汇编可信度排序（A 最优先）。
+    private let candidateKeys: [[UInt8]]
+    private let candidateLabels: [String]
+    private let candidateIds: [String]
+    /// 当前候选下标（0 基）。默认读取上次实车锁定的值。
+    private(set) var activeCandidateIndex: Int
     private var counter: UInt16 = 0
 
-    init(serialNumber: String, appEnc: String) {
-        aesKey = V3KeyDerivation.deriveAESKey(serialNumber: serialNumber, appEnc: appEnc)
+    /// candidateIndex 传 nil 时自动读取 UserDefaults 里已锁定的候选，
+    /// 使握手会话与投屏会话共用同一把实车验证过的 key。
+    init(serialNumber: String, appEnc: String, candidateIndex: Int? = nil) {
+        let all = V3KeyDerivation.candidates(serialNumber: serialNumber, appEnc: appEnc)
+        let requested = candidateIndex ?? V3KeyDerivation.savedCandidateIndex
+        let idx = all.indices.contains(requested) ? requested : 0
+        self.candidateKeys = all.map { V3KeyDerivation.digest($0) }
+        self.candidateLabels = all.map { "\($0.id)·\($0.label)" }
+        self.candidateIds = all.map { $0.id }
+        self.activeCandidateIndex = idx
+        self.aesKey = candidateKeys[idx]
     }
 
     /// 构造读寄存器请求。返回 wire 帧与使用的 counter（UInt16，实证）。
@@ -117,6 +133,13 @@ final class V3SessionCipher {
 
     /// 解密读应答帧。实证：长度>=13、5A A5 开头、末尾 2B counter 大端非 0。
     func decryptFrame(_ frame: [UInt8]) throws -> [UInt8] {
+        try Self.decrypt(frame, key: aesKey)
+    }
+
+    /// 用指定 key 试解一帧（不改任何状态）。候选 A/B 校准核心：
+    /// 车机应答帧自带 counter，解密只依赖帧内 counter，不依赖本地发送链，
+    /// 因此可以用同一帧逐一试全部候选 key，命中即证明该 key 正确。
+    static func decrypt(_ frame: [UInt8], key: [UInt8]) throws -> [UInt8] {
         guard frame.count >= 13, frame[0] == 0x5A, frame[1] == 0xA5 else {
             throw V3Error.invalidFrame
         }
@@ -131,11 +154,49 @@ final class V3SessionCipher {
         let mac = Array(frame[(bodyEnd - 16)..<bodyEnd])
 
         let nonce = V3KeyDerivation.makeNonce13(counter: UInt32(rawCounter))
-        let expected = CBCMAC.compute(ciphertext, nonce13: nonce, key: aesKey)
+        let expected = CBCMAC.compute(ciphertext, nonce13: nonce, key: key)
         guard expected == mac else { throw V3Error.micMismatch }
 
-        return CTR.xor(ciphertext, nonce13: nonce, key: aesKey)
+        return CTR.xor(ciphertext, nonce13: nonce, key: key)
     }
+
+    /// 逐一试解全部候选 key，返回第一个 MIC 通过的候选下标；全失败返回 nil。
+    /// 从当前 active 候选开始轮转，优先复用已命中项。
+    func probeCandidate(for frame: [UInt8]) -> Int? {
+        var order = Array(activeCandidateIndex..<candidateKeys.count)
+        order += Array(0..<activeCandidateIndex)
+        for idx in order {
+            if (try? Self.decrypt(frame, key: candidateKeys[idx])) != nil { return idx }
+        }
+        return nil
+    }
+
+    /// 锁定候选 key：切换 aesKey，但保留发送 counter 链（不重发 INIT/认证帧）。
+    /// 返回说明文字供诊断日志。
+    @discardableResult
+    func lockCandidate(_ index: Int) -> Bool {
+        guard candidateKeys.indices.contains(index) else { return false }
+        activeCandidateIndex = index
+        aesKey = candidateKeys[index]
+        return true
+    }
+
+    var candidateLabel: String {
+        candidateLabels.indices.contains(activeCandidateIndex)
+            ? candidateLabels[activeCandidateIndex]
+            : "候选\(activeCandidateIndex)"
+    }
+
+    /// 当前发送 counter 值（供 A/B 命中日志确认链路未被重置）。
+    var currentCounter: UInt16 { counter }
+
+    /// 指定下标的候选 id（供命中日志）。
+    func candidateId(at index: Int) -> String {
+        candidateIds.indices.contains(index) ? candidateIds[index] : "\(index)"
+    }
+
+    /// 候选数量（供诊断日志，避免构造临时 key）。
+    var candidateCount: Int { candidateKeys.count }
 
     enum V3Error: LocalizedError {
         case invalidFrame, badCounter, micMismatch
@@ -170,33 +231,62 @@ enum V3KeyDerivation {
         ]
     }
 
-    /// AES key 派生。
-    ///
-    /// 实证：使用 CryptoKit.Insecure.SHA1，50B 拼接缓冲、prefix(16)、20B digest；
-    /// SHA1 更新链 4 次，第一段疑似 `SN.prefix(16)`、第二段 16B 零填充，
-    /// 第四段为 appEnc 派生物。
-    /// 推测：拼接顺序 `SN.prefix(16) ‖ 16B零 ‖ SN.prefix(16) ‖ appEncKey`
-    /// 因桩符号（__got）无法逐指令确认。**实车握手失败时按候选顺序 A/B 验证。**
-    static func deriveAESKey(serialNumber: String, appEnc: String) -> [UInt8] {
+    /// SHA1 拼接顺序候选。实证：50B 缓冲、prefix(16)、SHA1 更新链 4 次；
+    /// 第一段疑似 SN.prefix(16)、第二段 16B 零、第四段 appEnc 派生物。
+    /// 桩符号（__got）无法逐指令确认顺序，故给出 A~E 候选由实车 MIC 命中锁定。
+    struct KeyCandidate {
+        let id: String
+        let label: String
+        let joined: [UInt8]
+    }
+
+    /// 已锁定候选的下标持久化（UserDefaults）。默认 0 = 候选 A。
+    private static let savedIndexKey = "com.gs.mzmixkit.v3KeyCandidateIndex"
+    static var savedCandidateIndex: Int {
+        get {
+            let v = UserDefaults.standard.integer(forKey: savedIndexKey)
+            return v >= 0 && v < 5 ? v : 0
+        }
+        set { UserDefaults.standard.set(newValue, forKey: savedIndexKey) }
+    }
+
+    /// 候选派生表。顺序按反汇编可信度排列，候选 A 为原默认实现。
+    static func candidates(serialNumber: String, appEnc: String) -> [KeyCandidate] {
         let sn = Array(serialNumber.prefix(16).utf8)
         let snPadded = sn + [UInt8](repeating: 0, count: max(0, 16 - sn.count))
         let appEncBytes = Array(appEnc.utf8)
         let appEncKey = appEncBytes.count >= 16
             ? Array(appEncBytes.prefix(16))
             : appEncBytes + [UInt8](repeating: 0, count: 16 - appEncBytes.count)
+        let zero16 = [UInt8](repeating: 0, count: 16)
 
-        // 候选拼接（A/B）：默认按反汇编观察到的四段顺序
-        let joined = snPadded + [UInt8](repeating: 0, count: 16) + snPadded + appEncKey
-        let digest = SHA1.hash(joined)
-        return Array(digest.prefix(16))
+        return [
+            KeyCandidate(id: "A", label: "SN16‖零‖SN16‖appEnc（反汇编默认）",
+                         joined: snPadded + zero16 + snPadded + appEncKey),
+            KeyCandidate(id: "B", label: "SN‖appEnc（原 alternative）",
+                         joined: sn + appEncBytes),
+            KeyCandidate(id: "C", label: "SN16‖零‖appEnc16",
+                         joined: snPadded + zero16 + appEncKey),
+            KeyCandidate(id: "D", label: "appEnc16‖SN16",
+                         joined: appEncKey + snPadded),
+            KeyCandidate(id: "E", label: "SN16‖appEnc16",
+                         joined: snPadded + appEncKey),
+        ]
     }
 
-    /// A/B 备用拼接候选，供实车校准时切换。
+    /// 由候选拼接缓冲派生 AES key（取 SHA1 前 16B）。
+    static func digest(_ candidate: KeyCandidate) -> [UInt8] {
+        Array(SHA1.hash(candidate.joined).prefix(16))
+    }
+
+    /// 默认候选 A（保留旧调用点兼容）。
+    static func deriveAESKey(serialNumber: String, appEnc: String) -> [UInt8] {
+        digest(candidates(serialNumber: serialNumber, appEnc: appEnc)[0])
+    }
+
+    /// 候选 B（保留旧调用点兼容）。
     static func deriveAESKeyAlternative(serialNumber: String, appEnc: String) -> [UInt8] {
-        let sn = Array(serialNumber.prefix(16).utf8)
-        let appEncBytes = Array(appEnc.utf8)
-        let joined = sn + appEncBytes
-        return Array(SHA1.hash(joined).prefix(16))
+        digest(candidates(serialNumber: serialNumber, appEnc: appEnc)[1])
     }
 }
 

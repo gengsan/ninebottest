@@ -27,6 +27,8 @@ final class V3ReadOnlySession {
     /// 成功解密后的明文回调 (board, register, data)，供寄存器探测与写回读验证。
     var onPlainText: ((UInt8, UInt8, [UInt8]) -> Void)?
     private var micFailures = 0
+    /// TimingConfig.standard 实证 maxConsecutiveMACErrors=2：连续 2 次 MIC 失败触发候选 A/B。
+    private static let micRetryThreshold = 2
     private var framesSeen = 0
 
     init(profile: NinebotVehicleProfile = .mzMix2024,
@@ -68,7 +70,7 @@ final class V3ReadOnlySession {
         // 2) 认证请求 0x6005（实证命令号；逐字节布局待抓包校准）
         let auth = cipher!.encryptRead(board: profile.bleBoard, register: 0x60, readLength: 0x05)
         send(auth.wire)
-        eventLog?("握手帧已发出：INIT 0x5B + 认证 0x6005（counter=\(auth.counter)）")
+        eventLog?("握手帧已发出：INIT 0x5B + 认证 0x6005（counter=\(auth.counter)，密钥候选 \(cipher.candidateLabel)，\(V3KeyDerivation.savedCandidateIndex == 0 ? "默认" : "已锁定")）")
     }
 
     /// 收到一帧后推进状态机，返回解码出的遥测键值（握手帧返回空）。
@@ -80,17 +82,41 @@ final class V3ReadOnlySession {
             return []
         }
         guard let cipher else { return [] }
+
+        // 解密当前帧；MIC 连续失败达阈值时自动试解全部候选 key。
+        // 车机应答帧自带 counter，解密不依赖本地发送链，故可用同一帧反复试。
         let plain: [UInt8]
         do {
             plain = try cipher.decryptFrame(frame)
+            micFailures = 0
         } catch {
             micFailures += 1
             let hex = frame.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
             eventLog?("解密失败(第\(micFailures)次)：\(error.localizedDescription) · 帧[\(frame.count)B] \(hex)")
-            if micFailures == 2 {
-                eventLog?("连续 MIC 校验失败：密钥派生（SHA1 拼接顺序为推测）疑似有误，请把上面帧 hex 发回做 A/B 校准")
+
+            guard error is V3SessionCipher.V3Error, micFailures >= Self.micRetryThreshold else {
+                return []
             }
-            return []
+            // 当前帧试解全部候选（优先从当前 active 轮转）
+            guard let hit = cipher.probeCandidate(for: frame) else {
+                eventLog?("A/B 失败：全部 \(cipher.candidateCount) 个 SHA1 拼接候选对本帧均 MIC 不符——key 派生以外的环节（0x6005 布局 / counter 起点 / SN 取值）需抓包校准")
+                return []
+            }
+            if hit == cipher.activeCandidateIndex {
+                // 已锁定候选仍失败 → 不是 key 问题，避免反复刷日志
+                if micFailures == Self.micRetryThreshold {
+                    eventLog?("已锁定候选 \(cipher.candidateLabel) 仍 MIC 失败：请抓 RX 帧 hex 校准帧布局（非 key 派生问题）")
+                }
+                return []
+            }
+            let from = cipher.candidateLabel
+            cipher.lockCandidate(hit)
+            V3KeyDerivation.savedCandidateIndex = hit
+            micFailures = 0
+            eventLog?("A/B 命中候选 \(cipher.candidateId(at: hit))：由 [\(from)] → [\(cipher.candidateLabel)]，已锁定并持久化；counter 链保持 \(cipher.currentCounter) 不重发握手")
+            guard let recovered = try? cipher.decryptFrame(frame) else { return [] }
+            eventLog?("用命中候选重解本帧成功（\(recovered.count)B），继续握手")
+            plain = recovered
         }
         // 明文结构：board, cmd, register, len, data...
         if plain.count >= 4 {
