@@ -14,14 +14,14 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.0.5",
-          "build": 23,
-          "date": "2026-11-30T00:45:43Z",
-          "size": 288488,
-          "downloadURL": "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/v1.0.5-b23/MzMixKit-unsigned.ipa",
+          "version": "1.0.6",
+          "build": 24,
+          "date": "2026-11-30T01:06:45Z",
+          "size": 312683,
+          "downloadURL": "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/v1.0.6-b24/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复点连接仪表无反馈（蓝牙权限/未开蓝牙明确提示、NUS 扫描无果自动回退全量扫描、诊断日志上主界面）；新增 App 内自更新（牛蛙剪贴板流程 + CDN 更新源）。",
           "minOSVersion": "16.0",
-          "sha256": "a58f46997e074ed78613bbbc061b3b8b2ad1840212180d972139a29e016d968e"
+          "sha256": "c08e68d0339a6543a864343e70f4388968b0d981d0d8611912b375f306b61ef9"
         }
       ]
     }
