@@ -7,12 +7,13 @@ import UIKit
 /// 安全约定：凭证（SN/appEnc）从不进日志，因此也不会被上传。
 @MainActor
 final class DiagnosticUploader: ObservableObject {
-    /// 日志接收服务（WorkBuddy 发布的 Node 服务，API 需带 sharecode）。
+    /// 日志接收服务（WorkBuddy 发布的 Node 服务，API 需带 sharecode + 访问密钥）。
+    /// 密钥约定：日志仅供 WorkBuddy 拉取，其它来源服务端一律 403。
     static let defaultUploadURL =
-        "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/log?sharecode=BOOXESOP6L"
-    /// 浏览器查看页（自动刷新，可按设备 ID 过滤）。
+        "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/log?sharecode=BOOXESOP6L&key=dc34222c60899c4659bb2403e6b5a210"
+    /// 浏览器查看页（自动刷新，可按设备 ID 过滤；需带 key）。
     static let viewURL =
-        "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/?sharecode=BOOXESOP6L"
+        "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/?sharecode=BOOXESOP6L&key=dc34222c60899c4659bb2403e6b5a210"
 
     @Published var enabled: Bool {
         didSet { UserDefaults.standard.set(enabled, forKey: "logUploadEnabled") }
@@ -30,7 +31,9 @@ final class DiagnosticUploader: ObservableObject {
     init() {
         let d = UserDefaults.standard
         enabled = d.object(forKey: "logUploadEnabled") as? Bool ?? true
-        uploadURL = d.string(forKey: "logUploadURL") ?? Self.defaultUploadURL
+        // 迁移：b21 存的旧默认地址不带访问密钥，会被服务端 403；凡无 key 一律重置为新默认
+        let stored = d.string(forKey: "logUploadURL")
+        uploadURL = (stored?.contains("key=") == true) ? stored! : Self.defaultUploadURL
         if let id = d.string(forKey: "logUploadDeviceId"), !id.isEmpty {
             deviceID = id
         } else {

@@ -130,7 +130,15 @@ final class UpdateChecker: ObservableObject {
         for candidate in Self.sourceCandidates {
             guard let url = URL(string: candidate) else { continue }
             do {
-                let (data, response) = try await URLSession.shared.data(from: url)
+                // 双保险绕过缓存：显式 reloadIgnoringLocalCacheData + 时间戳参数。
+                // 之前旧包「已是最新」实因 URLSession 按 HTTP 启发式缓存了旧 apps.json。
+                var busted = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+                busted.queryItems = (busted.queryItems ?? []) + [URLQueryItem(name: "t", value: "\(Int(Date().timeIntervalSince1970))")]
+                var request = URLRequest(url: busted.url!,
+                                         cachePolicy: .reloadIgnoringLocalCacheData,
+                                         timeoutInterval: 15)
+                request.httpMethod = "GET"
+                let (data, response) = try await URLSession.shared.data(for: request)
                 if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
                     lastNetworkError = "\(candidate.prefix(30))… HTTP \(http.statusCode)"
                     continue
