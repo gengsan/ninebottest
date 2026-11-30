@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// App 外壳：对齐 NinebotDash 1.4.1 面板的视觉规范
+/// （深海军蓝底 #080c14 + 顶部径向光 #13203b、面板 #111827、
+/// 边框 slate、accent #0ea5e9、文字 #f1f5f9 / 弱化 #94a3b8）。
 struct ContentView: View {
     @StateObject private var controller = DashboardController()
     @StateObject private var updateChecker = UpdateChecker()
@@ -8,64 +11,56 @@ struct ContentView: View {
     @State private var showNavigation = false
     @State private var showUpdateResult = false
 
+    // 1.4.1 设计语言色板
+    private let bgColor = Color(hex: 0x080c14)
+    private let glowColor = Color(hex: 0x13203b)
+    private let panelColor = Color(hex: 0x111827)
+    private let panelBorder = Color(hex: 0x94a3b8).opacity(0.2)
+    private let textMain = Color(hex: 0xf1f5f9)
+    private let textMuted = Color(hex: 0x94a3b8)
+    private let accentColor = Color(hex: 0x0ea5e9)
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                statusBar
+            ZStack {
+                // 顶部径向光 + 深底（1.4.1 同款 radial-gradient）
+                LinearGradient(colors: [glowColor, bgColor],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
 
-                if let last = controller.diagnostics.last {
-                    Text(last)
-                        .font(.caption2)
-                        .foregroundStyle(controller.connectionState == .failed ? Color.red : Color.secondary)
-                        .lineLimit(2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 2)
-                }
+                VStack(spacing: 12) {
+                    statusBar
 
-                DashboardCanvasView(controller: controller)
-                    .aspectRatio(848 / 480, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.gray.opacity(0.3), lineWidth: 1))
-
-                HStack(spacing: 10) {
-                    Button(controller.connectionState == .ready ? "断开" : "连接仪表") {
-                        if controller.connectionState == .ready {
-                            controller.disconnect()
-                        } else {
-                            controller.connect(deviceName: deviceName)
-                        }
+                    if let last = controller.diagnostics.last {
+                        Text(last)
+                            .font(.caption2)
+                            .foregroundStyle(controller.connectionState == .failed
+                                             ? Color(hex: 0xf87171) : textMuted)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 2)
                     }
-                    .buttonStyle(.borderedProminent)
 
-                    Button("导航") { showNavigation = true }
-                        .buttonStyle(.bordered)
+                    DashboardCanvasView(controller: controller)
+                        .aspectRatio(848 / 480, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(panelBorder, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.5), radius: 8, y: 3)
 
-                    Button("设置") { showSettings = true }
-                        .buttonStyle(.bordered)
+                    actionRow
 
-                    Button {
-                        Task {
-                            await updateChecker.check()
-                            showUpdateResult = true
-                        }
-                    } label: {
-                        if updateChecker.isChecking {
-                            ProgressView()
-                        } else {
-                            Label("更新", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(updateChecker.isChecking)
+                    statCards
+
+                    Spacer(minLength: 0)
                 }
-
-                metricsRow
-
-                Spacer(minLength: 0)
+                .padding()
             }
-            .padding()
             .navigationTitle("MzMixKit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .preferredColorScheme(.dark)
             .sheet(isPresented: $showSettings) { SettingsView(controller: controller) }
             .sheet(isPresented: $showNavigation) { NavigationSheetView(controller: controller) }
         }
@@ -78,26 +73,133 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - 状态条
+
     private var statusBar: some View {
-        HStack {
+        HStack(spacing: 8) {
             Circle()
                 .fill(statusColor)
                 .frame(width: 9, height: 9)
+                .shadow(color: statusColor, radius: 5)   // 1.4.1 状态点辉光
             Text(statusText)
                 .font(.subheadline)
+                .foregroundStyle(textMain)
             Spacer()
             Text(controller.snapshot.telemetrySource == .ble ? "实车遥测" : "模拟")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(controller.snapshot.telemetrySource == .ble
+                                 ? Color(hex: 0x10b981) : textMuted)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(panelColor))
+                .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
         }
     }
 
+    // MARK: - 操作按钮行
+
+    private var actionRow: some View {
+        HStack(spacing: 10) {
+            Button {
+                if controller.connectionState == .ready {
+                    controller.disconnect()
+                } else {
+                    controller.connect(deviceName: deviceName)
+                }
+            } label: {
+                Label(controller.connectionState == .ready ? "断开" : "连接仪表",
+                      systemImage: controller.connectionState == .ready
+                      ? "antenna.radiowaves.left.and.right.slash"
+                      : "antenna.radiowaves.left.and.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AccentButtonStyle(accent: accentColor))
+
+            panelButton("导航", icon: "location.north.fill") { showNavigation = true }
+            panelButton("设置", icon: "gearshape.fill") { showSettings = true }
+
+            Button {
+                Task {
+                    await updateChecker.check()
+                    showUpdateResult = true
+                }
+            } label: {
+                if updateChecker.isChecking {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Label("更新", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(PanelButtonStyle())
+            .disabled(updateChecker.isChecking)
+        }
+    }
+
+    private func panelButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(PanelButtonStyle())
+    }
+
+    // MARK: - 数据卡片（1.4.1 面板 .stat 同款）
+
+    private var statCards: some View {
+        HStack(spacing: 8) {
+            statCard("车速", value: String(format: "%.0f km/h", controller.snapshot.speedKmh),
+                     color: accentColor)
+            statCard("电量",
+                     value: controller.snapshot.vehicleBatteryPercent.map { "\($0)%" } ?? "--",
+                     color: batteryColor)
+            statCard("电压",
+                     value: controller.snapshot.vehicleBatteryVoltage.map {
+                         String(format: "%.1f V", $0)
+                     } ?? "--",
+                     color: textMain)
+            statCard("功率", value: String(format: "%.0f W", controller.snapshot.powerReading.watts),
+                     color: controller.snapshot.powerReading.watts < 0
+                     ? Color(hex: 0x10b981) : Color(hex: 0xf59e0b))
+        }
+    }
+
+    private var batteryColor: Color {
+        switch controller.snapshot.vehicleBatteryPercent {
+        case .some(let p) where p <= 20: return Color(hex: 0xf87171)
+        case .some(let p) where p <= 50: return Color(hex: 0xf59e0b)
+        case .some: return Color(hex: 0x10b981)
+        case .none: return textMuted
+        }
+    }
+
+    private func statCard(_ label: String, value: String, color: Color) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(textMuted)
+            Text(value)
+                .font(.system(.subheadline, design: .monospaced))
+                .fontWeight(.semibold)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(panelColor))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(panelBorder, lineWidth: 1))
+    }
+
+    // MARK: - 状态映射
+
     private var statusColor: Color {
         switch controller.connectionState {
-        case .ready: return controller.snapshot.bleConnected ? .green : .orange
-        case .handshaking, .connecting, .discovering, .scanning: return .orange
-        case .failed: return .red
-        default: return .gray
+        case .ready: return controller.snapshot.bleConnected ? Color(hex: 0x10b981) : Color(hex: 0xf59e0b)
+        case .handshaking, .connecting, .discovering, .scanning: return Color(hex: 0xf59e0b)
+        case .failed: return Color(hex: 0xf87171)
+        default: return textMuted
         }
     }
 
@@ -113,24 +215,48 @@ struct ContentView: View {
         case .disconnected, .idle: return "未连接"
         }
     }
+}
 
-    private var metricsRow: some View {
-        HStack(spacing: 16) {
-            metric("车速", value: String(format: "%.0f km/h", controller.snapshot.speedKmh))
-            metric("电量", value: controller.snapshot.vehicleBatteryPercent.map { "\($0)%" } ?? "--")
-            metric("电压", value: controller.snapshot.vehicleBatteryVoltage.map {
-                String(format: "%.1f V", $0)
-            } ?? "--")
-            metric("功率", value: String(format: "%.0f W", controller.snapshot.powerReading.watts))
-        }
-        .font(.caption)
+// MARK: - 按钮样式
+
+/// 主操作：accent 实底（1.4.1 面板主按钮）
+struct AccentButtonStyle: ButtonStyle {
+    let accent: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color(hex: 0x031525))
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(accent)
+                    .opacity(configuration.isPressed ? 0.75 : 1)
+            )
     }
+}
 
-    private func metric(_ label: String, value: String) -> some View {
-        VStack(spacing: 2) {
-            Text(label).foregroundStyle(.secondary)
-            Text(value).fontWeight(.medium)
-        }
-        .frame(maxWidth: .infinity)
+/// 次操作：面板底 + 边框（1.4.1 面板次按钮）
+struct PanelButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Color(hex: 0xf1f5f9))
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(hex: 0x111827))
+                    .opacity(configuration.isPressed ? 0.75 : 1)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(Color(hex: 0x94a3b8).opacity(0.2), lineWidth: 1))
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255,
+                  green: Double((hex >> 8) & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255)
     }
 }

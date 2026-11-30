@@ -45,6 +45,14 @@ struct DashColor {
         DashColor(r: r / 255, g: g / 255, b: b / 255, a: 1)
     }
 
+    /// 0xRRGGBB 工厂（1.4.1 设计语言里的十六进制色板直译）。
+    static func hex(_ value: UInt32) -> DashColor {
+        DashColor(r: CGFloat((value >> 16) & 0xFF) / 255,
+                  g: CGFloat((value >> 8) & 0xFF) / 255,
+                  b: CGFloat(value & 0xFF) / 255,
+                  a: 1)
+    }
+
     var cgColor: CGColor {
         CGColor(red: r, green: g, blue: b, alpha: a)
     }
