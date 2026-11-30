@@ -177,12 +177,14 @@ final class DashboardController: ObservableObject {
         }
         probeActive = true
         probeStep = 0
-        log("=== 凭证探测开始：依次发 4 种明文帧，所有应答原样记录 ===")
+        transport.txDiagnostics = true   // 逐帧记录 TX 写入类型/送达状态（探测量小，不刷屏）
+        log("=== 凭证探测开始：依次发 4 种明文帧，TX 写入状态与所有应答原样记录（请确认仪表已点亮）===")
         sendNextProbe()
     }
 
     func stopCredentialProbe() {
         probeActive = false
+        transport.txDiagnostics = false
         probeTimer?.invalidate()
         probeTimer = nil
     }
@@ -200,6 +202,7 @@ final class DashboardController: ObservableObject {
         ]
         guard probeActive, probeStep < probes.count else {
             probeActive = false
+            transport.txDiagnostics = false
             log("=== 探测发送完毕；请把上面所有 RX 原始行发回（或说「分析日志」），我来解码 ===")
             return
         }

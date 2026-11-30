@@ -38,6 +38,10 @@ final class CoreBluetoothTransport: NSObject {
     private var pickerMode = false
     /// 手选扫描期间发现的设备（id → peripheral），点选后直接发起 GATT 连接。
     private var discovered: [UUID: CBPeripheral] = [:]
+    /// 已记录过广播摘要的车机 id（防刷屏；每次开扫清空）。
+    private var loggedAdvDevices: Set<UUID> = []
+    /// TX 写入诊断开关：仅凭证探测期开启，避免常规轮询每 0.1s 刷屏。
+    var txDiagnostics = false
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
     /// 持久化到 UserDefaults：跨启动可用「重连上次设备」。
@@ -97,6 +101,7 @@ final class CoreBluetoothTransport: NSObject {
         pickerMode = true
         unfilteredScan = false
         discovered.removeAll()
+        loggedAdvDevices.removeAll()
         central.scanForPeripherals(withServices: nil,
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         eventLog?("设备列表扫描中…（车机请通电唤醒）")
@@ -142,9 +147,20 @@ final class CoreBluetoothTransport: NSObject {
     }
 
     func send(_ bytes: [UInt8]) {
-        guard let characteristic = writeCharacteristic, let p = peripheral else { return }
-        let data = Data(bytes)
-        p.writeValue(data, for: characteristic, type: .withResponse)
+        guard let characteristic = writeCharacteristic, let p = peripheral else {
+            if txDiagnostics { eventLog?("TX 未发出：写特征值未就绪") }
+            return
+        }
+        // NUS 写特征通常只声明 writeWithoutResponse：强行 .withResponse 会被 iOS 静默拒绝
+        // （didWriteValueFor 收到 "Writing is not permitted" 或根本无回调）。按属性选类型。
+        let props = characteristic.properties
+        let writeType: CBCharacteristicWriteType = props.contains(.writeWithoutResponse)
+            ? .withoutResponse : .withResponse
+        if txDiagnostics {
+            let hex = bytes.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
+            eventLog?("TX \(bytes.count)B type=\(writeType == .withoutResponse ? "withoutResponse" : "withResponse") canSend=\(p.canSendWriteWithoutResponse) [\(hex)]")
+        }
+        p.writeValue(Data(bytes), for: characteristic, type: writeType)
     }
 
     private func startScan() {
@@ -217,6 +233,30 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         // peripheral.name 可能在广告解析前为 nil，回退到广播里的 LocalName
         let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+
+        // 车机广播记录：每台只记一次，供判断仪表休眠/唤醒状态（广播里的 service/manufacturer data 会变）
+        let looksLikeVehicle = (name?.hasPrefix("0WDAB") == true)
+            || (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.contains(
+                NinebotNUSConstants.serviceUUID) == true
+        if looksLikeVehicle && !loggedAdvDevices.contains(peripheral.identifier) {
+            loggedAdvDevices.insert(peripheral.identifier)
+            var parts: [String] = []
+            if let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data] {
+                for (uuid, data) in serviceData {
+                    let hex = data.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " ")
+                    parts.append("sd[\(uuid.uuidString)]=\(hex)")
+                }
+            }
+            if let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data {
+                let hex = mfg.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " ")
+                parts.append("mfg=\(hex)")
+            }
+            if let uuids = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] {
+                parts.append("svc=\(uuids.map { $0.uuidString }.joined(separator: ","))")
+            }
+            eventLog?("车机广播 \(name ?? "(无名)") RSSI=\(RSSI.intValue) \(parts.isEmpty ? "无 service/mfg data" : parts.joined(separator: " "))")
+        }
+
         if pickerMode {
             discovered[peripheral.identifier] = peripheral
             onDeviceDiscovered?(DiscoveredDevice(id: peripheral.identifier,
@@ -279,7 +319,23 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
         delegate?.transport(self, didReceiveData: data)
     }
 
+    /// 通知订阅结果：之前无日志，订阅失败会静默表现为「连上但零 RX」。
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            eventLog?("通知订阅失败(\(characteristic.uuid.uuidString))：\(error.localizedDescription)")
+            delegate?.transport(self, didFail: error)
+        } else {
+            eventLog?("通知订阅\(characteristic.isNotifying ? "成功" : "未开启")(\(characteristic.uuid.uuidString)) isNotifying=\(characteristic.isNotifying)")
+        }
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        if let error { delegate?.transport(self, didFail: error) }
+        if let error {
+            // withResponse 写入失败会走这里；withoutResponse 不走（无确认）
+            eventLog?("TX 写入失败：\(error.localizedDescription)")
+            delegate?.transport(self, didFail: error)
+        } else if txDiagnostics {
+            eventLog?("TX withResponse 已确认（写入回调无错误）")
+        }
     }
 }
