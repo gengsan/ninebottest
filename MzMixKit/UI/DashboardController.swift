@@ -24,6 +24,8 @@ final class DashboardController: ObservableObject {
     }
 
     let transport = CoreBluetoothTransport()
+    /// 调试日志实时上传（可在设置页开关/改地址）。
+    let uploader = DiagnosticUploader()
     private var frameAccumulator = FrameAccumulator()
     private var vehicleProfile = NinebotVehicleProfile.mzMix2024
     private var estimator = VoltageBatteryEstimator()
@@ -53,6 +55,7 @@ final class DashboardController: ObservableObject {
         }
         amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
         navSimpleModeEnabled = UserDefaults.standard.bool(forKey: "navSimpleModeEnabled")
+        log("App 启动：设备ID \(uploader.deviceIDForDisplay) · v\(UpdateChecker.currentVersion()) b\(UpdateChecker.currentBuild())")
     }
 
     // MARK: - 连接控制
@@ -182,6 +185,8 @@ final class DashboardController: ObservableObject {
     private func log(_ message: String) {
         diagnostics.append(message)
         if diagnostics.count > 200 { diagnostics.removeFirst() }
+        // 同步给远程日志上传器（电脑浏览器可实时查看）
+        uploader.enqueue(message)
     }
 }
 

@@ -102,10 +102,12 @@ final class UpdateChecker: ObservableObject {
             let update = try await fetchLatest()
             let current = Self.currentVersion()
 
-            // 只以语义版本（CFBundleShortVersionString）判更新。
-            // build 号由 CI 的 GITHUB_RUN_NUMBER 驱动，会频繁漂移，不参与判定，
-            // 否则每次 CI 出包都会让旧包误报"有新版本"。
-            guard Self.isNewer(update.version, than: current) else {
+            // 判定规则：语义版本更高 → 更新；语义版本相同但远端 build 更新 → 也算更新。
+            // build 号由 CI 的 GITHUB_RUN_NUMBER 驱动；语义版本相同时必须靠 build 号
+            // 区分「同版本的修复重发」，否则旧包会误报"已是最新"。
+            let isUpdate = Self.isNewer(update.version, than: current)
+                || (update.version == current && (update.build ?? 0) > Self.currentBuild())
+            guard isUpdate else {
                 availableUpdate = nil
                 return false
             }

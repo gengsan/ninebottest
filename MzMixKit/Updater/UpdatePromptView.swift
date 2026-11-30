@@ -31,7 +31,7 @@ struct UpdatePromptView: View {
                 } else if let e = checker.lastError {
                     Text("检查失败：\(e)")
                 } else {
-                    Text("已是最新版本（\(UpdateChecker.currentVersion())）。")
+                    Text("已是最新版本（v\(UpdateChecker.currentVersion()) build \(UpdateChecker.currentBuild())）。")
                 }
             }
             .alert("已复制下载链接", isPresented: $showNiuwaGuide) {
