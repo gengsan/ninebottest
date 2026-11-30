@@ -24,6 +24,8 @@ final class V3ReadOnlySession {
     /// 过程日志（解密失败、握手超时、明文应答等），供 UI 直接展示。
     /// 2026-11-30 新增：此前解密失败/无凭证全部静默，「连接后无数据」无从排查。
     var eventLog: ((String) -> Void)?
+    /// 成功解密后的明文回调 (board, register, data)，供寄存器探测与写回读验证。
+    var onPlainText: ((UInt8, UInt8, [UInt8]) -> Void)?
     private var micFailures = 0
     private var framesSeen = 0
 
@@ -90,6 +92,10 @@ final class V3ReadOnlySession {
             }
             return []
         }
+        // 明文结构：board, cmd, register, len, data...
+        if plain.count >= 4 {
+            onPlainText?(plain[0], plain[2], Array(plain[4...]))
+        }
 
         if state == .authing {
             state = .pwdSent
@@ -114,6 +120,19 @@ final class V3ReadOnlySession {
                                   readLength: spec.length).wire
     }
 
+    /// 构建任意寄存器读请求（探测/写回读验证用）。
+    func buildRead(board: UInt8, register: UInt8, length: UInt8 = 2) -> [UInt8]? {
+        guard state == .ready, let cipher else { return nil }
+        return cipher.encryptRead(board: board, register: register, readLength: length).wire
+    }
+
+    /// 构建写寄存器请求（cmd 0x02，小端 u16 由调用方编码）。
+    /// 写入结果必须由调用方回读验证，本方法只负责组帧发送。
+    func buildWrite(board: UInt8, register: UInt8, data: [UInt8]) -> [UInt8]? {
+        guard state == .ready, let cipher else { return nil }
+        return cipher.encryptWrite(board: board, register: register, data: data).wire
+    }
+
     var isReady: Bool { state == .ready }
 
     private func send(_ bytes: [UInt8]) {
@@ -123,6 +142,12 @@ final class V3ReadOnlySession {
     private func decode(_ payload: [UInt8]) -> [TelemetryFieldUpdate] {
         // 明文格式：board, cmd, register, len, data...
         guard payload.count >= 5 else { return [] }
+        // 写应答（cmd 0x02）：车机确认写入，不算遥测。
+        if payload[1] == 0x02 {
+            let hex = payload.dropFirst(4).prefix(8).map { String(format: "%02X", $0) }.joined(separator: " ")
+            eventLog?(String(format: "写应答：板 0x%02X 寄 0x%02X ack（data \(hex)）", payload[0], payload[2]))
+            return []
+        }
         let board = payload[0]
         let register = payload[2]
         let data = Array(payload[4...])

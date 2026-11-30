@@ -49,6 +49,27 @@ final class DashboardController: ObservableObject {
     ]
     private var pollIndex = 0
 
+    // MARK: 寄存器探测与写测（车机容量修正）
+
+    /// 最近解密明文缓存："板:寄" -> (data, 时间)。
+    private var lastPlainText: [String: ([UInt8], Date)] = [:]
+    /// 只读探测队列 [(board, register)]，tick 时优先于常规轮询发送。
+    private var probeQueue: [(board: UInt8, register: UInt8)] = []
+    /// 探测/写入期间明文解码日志的截止时间（避免常规轮询刷屏）。
+    private var plainLogUntil = Date.distantPast
+
+    /// 只读候选寄存器：优先 BMS 板（0x05/06/07）与 VCU/板1 的容量类寄存器段。
+    private static let probeCandidates: [(UInt8, UInt8)] = {
+        var list: [(UInt8, UInt8)] = []
+        for b: UInt8 in [0x01, 0x03] {
+            for r: UInt8 in [0x31, 0x32, 0x33, 0x20, 0x21, 0xB1] { list.append((b, r)) }
+        }
+        for b: UInt8 in [0x05, 0x06, 0x07] {
+            for r: UInt8 in [0x1A, 0x1B, 0x1C, 0x20, 0x21, 0x22, 0x23] { list.append((b, r)) }
+        }
+        return list
+    }()
+
     init() {
         transport.delegate = self
         transport.eventLog = { [weak self] message in
@@ -180,10 +201,105 @@ final class DashboardController: ObservableObject {
         guard let session, session.isReady else { return }
         guard heartbeat.shouldSend(rttMs: nil) else { return }
 
+        // 探测队列优先：只读扫描候选寄存器
+        if !probeQueue.isEmpty {
+            let (board, register) = probeQueue.removeFirst()
+            if let request = session.buildRead(board: board, register: register) {
+                transport.send(request)
+            }
+            return
+        }
+
         let field = pollFields[pollIndex % pollFields.count]
         pollIndex += 1
         if let request = session.nextRead(for: field) {
             transport.send(request)
+        }
+    }
+
+    // MARK: - 寄存器探测（只读）
+
+    /// 启动只读扫描：结果经 onPlainText 打进诊断日志（同步远程上传），
+    /// 拿日志回来定位「车机配置容量（Ah）」所在寄存器后才考虑写入。
+    func startRegisterProbe() {
+        guard connectionState == .ready, let session, session.isReady else {
+            log("寄存器探测失败：请先连接车机并完成握手")
+            return
+        }
+        probeQueue = Self.probeCandidates
+        plainLogUntil = Date().addingTimeInterval(120)
+        log("开始只读探测 \(probeQueue.count) 个候选寄存器（~30 秒），解码结果见下方/远程日志")
+    }
+
+    /// 明文解码记录（探测期/写入验证期才打日志）。
+    private func handlePlainText(_ board: UInt8, _ register: UInt8, _ data: [UInt8]) {
+        lastPlainText[String(format: "%02X:%02X", board, register)] = (data, Date())
+        guard Date() < plainLogUntil, data.count >= 2 else { return }
+        let le = Int(data[0]) | (Int(data[1]) << 8)
+        let be = (Int(data[0]) << 8) | Int(data[1])
+        let hex = data.prefix(8).map { String(format: "%02X", $0) }.joined(separator: " ")
+        log(String(format: "解码 板0x%02X 寄0x%02X：[%@] LE=%d BE=%d", board, register, hex, le, be))
+    }
+
+    // MARK: - 写寄存器（带回读验证，谨慎使用）
+
+    /// 写入并验证：读原值 → 写入 → 等 1.2s → 回读比对。任一步失败即中止。
+    func writeRegisterAndVerify(board: UInt8, register: UInt8, valueLE: UInt16) {
+        guard connectionState == .ready, let session, session.isReady else {
+            log("写入失败：车机未就绪")
+            return
+        }
+        let key = String(format: "%02X:%02X", board, register)
+        plainLogUntil = Date().addingTimeInterval(20)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            func newestPlain(after: Date) -> [UInt8]? {
+                if let (data, date) = self.lastPlainText[key], date > after { return data }
+                return nil
+            }
+            func waitAndLog(_ msg: String) async {
+                self.log(msg)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            // 1) 读原值
+            let t0 = Date()
+            guard let rd = session.buildRead(board: board, register: register) else { return }
+            self.transport.send(rd)
+            var before: [UInt8]? = nil
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if let d = newestPlain(after: t0) { before = d; break }
+            }
+            guard let before, before.count >= 2 else {
+                await waitAndLog("写入中止：回读原值超时（寄存器可能不可读）")
+                return
+            }
+            let beforeLE = Int(before[0]) | (Int(before[1]) << 8)
+            await waitAndLog(String(format: "原值 LE=%d（0x%04X），准备写入 %d（0x%04X）", beforeLE, beforeLE, valueLE, valueLE))
+            // 2) 写入
+            guard let wr = session.buildWrite(board: board, register: register,
+                                              data: [UInt8(valueLE & 0xFF), UInt8(valueLE >> 8)]) else { return }
+            self.transport.send(wr)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            // 3) 回读验证
+            let t1 = Date()
+            guard let rd2 = session.buildRead(board: board, register: register) else { return }
+            self.transport.send(rd2)
+            var after: [UInt8]? = nil
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if let d = newestPlain(after: t1) { after = d; break }
+            }
+            guard let after, after.count >= 2 else {
+                await waitAndLog("写入验证失败：回读超时，请重连后人工核对")
+                return
+            }
+            let afterLE = Int(after[0]) | (Int(after[1]) << 8)
+            if afterLE == Int(valueLE) {
+                self.log("写入验证通过：0x\(key) = \(afterLE)（0x\(String(format: "%04X", afterLE))）")
+            } else {
+                self.log("写入验证不一致：期望 \(valueLE)，回读 \(afterLE)（寄存器可能只读或写入被拒绝）")
+            }
         }
     }
 
@@ -206,6 +322,9 @@ extension DashboardController: BLETransportDelegate {
             s.attach { [weak self] bytes in self?.transport.send(bytes) }
             s.eventLog = { [weak self] message in
                 Task { @MainActor in self?.log(message) }
+            }
+            s.onPlainText = { [weak self] board, register, data in
+                Task { @MainActor in self?.handlePlainText(board, register, data) }
             }
             session = s
             rxChunkCount = 0

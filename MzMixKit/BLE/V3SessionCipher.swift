@@ -50,6 +50,34 @@ final class V3SessionCipher {
         return (wire, c)
     }
 
+    /// 构造写寄存器请求（cmd 0x02）。
+    ///
+    /// 证据等级：MockV3VehicleResponder.setRegister(board:register:uint16LE/int16LE)
+    /// 证明车机侧接受 `board, 0x02, register, len, data…` 明文（小端 u16），
+    /// 帧加密结构与读帧同构（CTR + CBC-MAC + counter，本侧推测但结构一致）。
+    /// **写入前必须回读验证**；错误寄存器的写入可能影响车控参数。
+    func encryptWrite(board: UInt8, register: UInt8, data: [UInt8]) -> (wire: [UInt8], counter: UInt16) {
+        counter &+= 1
+        let c = counter
+
+        var plaintext: [UInt8] = [board, 0x02, register, UInt8(data.count)]
+        plaintext += data
+        while plaintext.count < 7 { plaintext.append(0) }   // 与读帧最小长度对齐
+
+        let nonce = V3KeyDerivation.makeNonce13(counter: UInt32(c))
+        let ciphertext = CTR.xor(plaintext, nonce13: nonce, key: aesKey)
+        let mac = CBCMAC.compute(ciphertext, nonce13: nonce, key: aesKey)
+
+        var wire: [UInt8] = [0x5A, 0xA5]
+        let payloadCount = ciphertext.count + mac.count + 2
+        wire += [UInt8(payloadCount & 0xFF), UInt8(payloadCount >> 8)]
+        wire += [board, 0x02, 0x60, 0x06]
+        wire += [UInt8((c >> 8) & 0xFF), UInt8(c & 0xFF)]
+        wire += ciphertext
+        wire += mac
+        return (wire, c)
+    }
+
     /// 解密读应答帧。实证：长度>=13、5A A5 开头、末尾 2B counter 大端非 0。
     func decryptFrame(_ frame: [UInt8]) throws -> [UInt8] {
         guard frame.count >= 13, frame[0] == 0x5A, frame[1] == 0xA5 else {

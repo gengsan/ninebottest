@@ -7,6 +7,11 @@ struct SettingsView: View {
     @State private var appEncInput: String = ""
     @State private var serialNumber: String = ""
     @State private var logServerURL: String = DiagnosticUploader.defaultUploadURL
+    @State private var writeBoard: String = ""
+    @State private var writeReg: String = ""
+    @State private var writeValue: String = ""
+    @State private var writeArmed: Bool = false
+    @State private var showWriteConfirm: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -144,6 +149,37 @@ struct SettingsView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Text("原理：静止时电池开路电压接近真值，用 OCV 查表估算修正车机 BMS 的电量漂移；静止停放时自动采样，≥3 个一致样本自动学习偏移。手动校准建议停车静置 1 分钟后进行。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("车机参数写测（谨慎）") {
+                    Button("① 探测寄存器（只读扫描）") {
+                        controller.startRegisterProbe()
+                    }
+                    Text("先探测定位「车机配置容量 Ah」所在寄存器：结果在诊断区并同步上传远程日志，把日志发回来一起确认目标寄存器后再写入。")
+                        .font(.caption).foregroundStyle(.secondary)
+
+                    TextField("板号 hex（如 05）", text: $writeBoard)
+                    TextField("寄存器 hex（如 31）", text: $writeReg)
+                    TextField("新值 u16（0.1Ah 编码：23Ah→230）", text: $writeValue)
+                    Toggle("我已了解风险：写错寄存器可能影响车控，需售后恢复", isOn: $writeArmed)
+                    Button("② 写入并回读验证") {
+                        showWriteConfirm = true
+                    }
+                    .disabled(!writeArmed)
+                    .confirmationDialog(
+                        "确认写入 板\(writeBoard)/寄\(writeReg) = \(writeValue)？",
+                        isPresented: $showWriteConfirm,
+                        titleVisibility: .visible) {
+                        Button("确认写入", role: .destructive) {
+                            let b = UInt8(writeBoard, radix: 16) ?? 0
+                            let r = UInt8(writeReg, radix: 16) ?? 0
+                            let v = UInt16(writeValue) ?? 0
+                            controller.writeRegisterAndVerify(board: b, register: r, valueLE: v)
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+                    Text("写入流程强制「读原值 → 写 → 回读比对」，车辆须静止上电。容量常见编码：Ah×10（23Ah→230）或 Ah×100（23Ah→2300）。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
