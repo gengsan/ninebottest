@@ -16,12 +16,12 @@
         {
           "version": "1.1.7",
           "build": 42,
-          "date": "2026-12-01T09:43:46Z",
-          "size": 489111,
+          "date": "2026-12-01T13:30:16Z",
+          "size": 491389,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复空凭证漏洞：SN/appEnc 都为空的历史坏记录不再被当成有效凭证跑空握手，改为跳过并进入自动分析；设置页禁止保存空凭证并给出明确提示。",
           "minOSVersion": "16.0",
-          "sha256": "733cb15956fe6be2cf2561082f950197bedfab23cf8d2774525c84cec517f88a"
+          "sha256": "8498897ad680541d3d218fe0cc199792f50430f046108e363b4899d17ce62481"
         }
       ]
     }
