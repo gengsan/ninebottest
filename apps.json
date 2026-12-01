@@ -16,12 +16,12 @@
         {
           "version": "1.2.0",
           "build": 45,
-"date": "2026-12-01T14:34:54Z",
-          "size": 508837,
+          "date": "2026-12-01T15:12:52Z",
+          "size": 510464,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复自动配对注册阶段的 TX 队列死锁：逐帧补发检查 canSend、连接/断开清空残留队列、0.3s 定时兜底 flush、注册帧降频（5C/5D 交替每帧一发）。INIT 已实车打通，本版目标是走通 5C/5D 落表。",
           "minOSVersion": "16.0",
-          "sha256": "66ad7b6eec7c3c92c7ab5f2b8a174d897d760d1b5ec3241c615170e01c98ed5d"
+          "sha256": "7ad35e1cabde1474c4621700a61968b4fdea1872fb342571a837bec83b28fb4d"
         }
       ]
     }
