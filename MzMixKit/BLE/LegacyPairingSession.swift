@@ -257,7 +257,7 @@ final class LegacyPairingSession {
         crypto.setName(deviceName)
 
         log("自动配对启动：设备 \(deviceName) · 已生成 16B appKey（软件自持，用户无需导出凭证）")
-        send(Packet(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
+        send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
         scheduleTick()
     }
 
@@ -313,7 +313,7 @@ final class LegacyPairingSession {
             log("5C 01：车机已接受本软件生成的 appKey（无需用户导出凭证）")
             crypto.setAppData(appKey)
             phase = .confirming
-            send(Packet(source: Self.src, target: Self.dst, command: 0x5D,
+            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
                         index: 0, data: serial).packed())
             scheduleTick()
 
@@ -330,10 +330,10 @@ final class LegacyPairingSession {
     }
 
     private func sendRegistrationRound() {
-        send(Packet(source: Self.src, target: Self.dst, command: 0x5C,
+        send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5C,
                     index: 0, data: appKey).packed())
         if !serial.isEmpty {
-            send(Packet(source: Self.src, target: Self.dst, command: 0x5D,
+            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
                         index: 0, data: serial).packed())
         }
     }
@@ -356,7 +356,7 @@ final class LegacyPairingSession {
         }
         switch phase {
         case .initial:
-            send(Packet(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
+            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
             log("INIT 重发 \(registerTicks)/\(maxTicks)")
         case .registering:
             if registerTicks == 2 {
@@ -364,7 +364,7 @@ final class LegacyPairingSession {
             }
             sendRegistrationRound()
         case .confirming:
-            send(Packet(source: Self.src, target: Self.dst, command: 0x5D,
+            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
                         index: 0, data: serial).packed())
             log("等待 5D 01 重发 \(registerTicks)/\(maxTicks)")
         default:
