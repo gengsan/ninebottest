@@ -173,18 +173,21 @@ final class LegacyNbCrypto {
     }
 
     /// 流加密：每块 AES(key, aesData with [15]++)，与 payload 异或。
+    /// v1.2.3 关键修复：参考实现 `miauth_nbcrypto.py::crypto_next` 是**先**把 aesData[15] 加 1、
+    /// **再**做 AES；旧代码先用 [15]=0 加密、事后才 ++，导致所有 counter>0 的帧（包括车机回的
+    /// 5D 01）用错 keystream，实车已配对成功却被解成乱码「cmd=CF/06/A8」。
     private static func cryptoNext(_ input: [UInt8], key: [UInt8], aesData: [UInt8]?) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: input.count)
         var local = aesData
         var offset = 0
         while offset < input.count {
             let n = min(16, input.count - offset)
+            if local != nil { local![15] &+= 1 }
             let block = aesEcb(local ?? fwData, key: key)
             var src = [UInt8](repeating: 0, count: 16)
             for i in 0..<n { src[i] = input[offset + i] }
             let x = xor(src, block, 16)
             for i in 0..<n { out[offset + i] = x[i] }
-            if local != nil { local![15] &+= 1 }
             offset += n
         }
         return out
