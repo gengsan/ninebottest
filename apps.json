@@ -16,12 +16,12 @@
         {
           "version": "1.2.1",
           "build": 46,
-          "date": "2026-12-01T15:12:52Z",
-          "size": 510464,
+          "date": "2026-12-01T15:28:52Z",
+          "size": 1239259,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "彻底修复自动配对注册阶段的 canSend 死锁：TX 改为 0.15s 节流队列逐帧写出，不再依赖持续 false 的 canSend 与不来的就绪回调；INIT 应答后立即发 5C 恢复请求-应答节奏。本次同时加入青蓝霓虹速度表桌面图标。",
           "minOSVersion": "16.0",
-          "sha256": "7ad35e1cabde1474c4621700a61968b4fdea1872fb342571a837bec83b28fb4d"
+          "sha256": "b335060ee5a00edfef24c297321c56135beb939159a38c0baf20cc6dffe2343d"
         }
       ]
     }
