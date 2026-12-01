@@ -14,6 +14,7 @@ settingGroups:
     SUPPORTED_PLATFORMS: iphoneos iphonesimulator
     INFOPLIST_FILE: MzMixKit/Info.plist
     SWIFT_VERSION: "5.9"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 targets:
   MzMixKit:
     type: application
