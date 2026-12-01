@@ -50,6 +50,8 @@ final class LegacyNbCrypto {
     private var sha1Key: [UInt8] = []
     /// 双向 counter：发送时 ++，接收时从应答末 2B 覆盖。
     var it: UInt32 = 0
+    /// 最近一次 decrypt 的明文（含 3B 头），供配对层诊断"解出来但非 5AA5 包"。
+    var lastDecrypted: [UInt8] = []
 
     func setName(_ n: String) {
         name = Self.pad16(Array(n.utf8))
@@ -123,7 +125,8 @@ final class LegacyNbCrypto {
             var aes = genAesData()
             dec = Self.cryptoNext(payload, key: sha1Key, aesData: aes)
         }
-        return head + dec
+        lastDecrypted = head + dec
+        return lastDecrypted
     }
 
     // MARK: 原语
@@ -238,10 +241,26 @@ final class LegacyPairingSession {
     private var deviceName: String = ""
     private var registerTicks = 0
     private var timer: Timer?
-    private let maxTicks = 14   // 约 14 秒，足够用户按一次键
+    private let maxTicks = 18   // 4 种寻址 × 4 轮 + 按键窗口
 
-    private static let src: UInt8 = 0x3D   // PC
-    private static let dst: UInt8 = 0x21   // ES_BLE
+    /// 车机寻址实证（2026-12-01 由 b35 历史帧解出）：车机主动推的 INIT 应答明文
+    /// `5A A5 1E 04 3E 5B 01 …` → source=04 target=3E cmd=5B idx=1；
+    /// 而标准 Ninebot 参考实现用 3D(PC)→21(ES_BLE)。b43 写死 3D→21 导致 28 次 INIT 零应答。
+    /// 这台 2024 Mz MIX 具体吃哪套未知 → 逐轮轮询全部候选，一次实车覆盖，不再赌单一寻址。
+    private struct AddressVariant {
+        let source: UInt8
+        let target: UInt8
+        let index: UInt8
+        let label: String
+    }
+
+    private static let addressVariants: [AddressVariant] = [
+        AddressVariant(source: 0x04, target: 0x3E, index: 0, label: "04→3E/0"),  // 车机实证帧同寻址
+        AddressVariant(source: 0x3E, target: 0x04, index: 0, label: "3E→04/0"),  // 反向（App→车机）
+        AddressVariant(source: 0x3D, target: 0x21, index: 0, label: "3D→21/0"),  // 标准 Ninebot
+        AddressVariant(source: 0x04, target: 0x3E, index: 1, label: "04→3E/1"),  // 实证 idx=1
+    ]
+    private var activeVariant = 0
 
     /// 用户接受一次按键：注册阶段每 1 秒发一组注册帧，按键后车机回 5C 01。
     func start(deviceName: String) {
@@ -251,14 +270,22 @@ final class LegacyPairingSession {
         self.serial = []
         self.bleKey = []
         self.registerTicks = 0
+        self.activeVariant = 0
         self.phase = .initial
         self.rxBuffer.removeAll()
         crypto = LegacyNbCrypto()
         crypto.setName(deviceName)
 
-        log("自动配对启动：设备 \(deviceName) · 已生成 16B appKey（软件自持，用户无需导出凭证）")
-        send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
+        log("自动配对启动：设备 \(deviceName) · 已生成 16B appKey；INIT 寻址轮询 \(Self.addressVariants.count) 种（首轮 \(Self.addressVariants[0].label)）")
+        sendInit()
         scheduleTick()
+    }
+
+    /// 用当前寻址变体发 INIT（首帧，it=0 走固定 FW_DATA 密钥流）。
+    private func sendInit() {
+        let v = Self.addressVariants[activeVariant]
+        send(LegacyPacket(source: v.source, target: v.target, command: 0x5B,
+                          index: v.index, data: []).packed())
     }
 
     func stop() {
@@ -278,11 +305,14 @@ final class LegacyPairingSession {
             guard rxBuffer.count >= need else { break }
             let wire = Array(rxBuffer[0..<need])
             rxBuffer.removeFirst(need)
+            // 无论解密成功与否，都记完整 wire（历史上只打 8B 导致无法复盘）
+            log("配对 RX wire \(wire.count)B: \(Self.hex(wire))")
             guard let plain = crypto.decrypt(wire), let packet = LegacyPacket.parse(plain) else {
-                log("配对 RX 解密失败：\(wire.count)B \(Self.hex(wire.prefix(8)))")
+                let plainGuess = crypto.lastDecrypted
+                log("配对 RX 解密后非 5AA5 包：plain=\(plainGuess.isEmpty ? "(空)" : Self.hex(plainGuess))")
                 continue
             }
-            log("配对 RX：src=\(String(format: "%02X", packet.source)) cmd=\(String(format: "%02X", packet.command)) idx=\(packet.index) data=\(packet.data.count)B")
+            log("配对 RX：src=\(String(format: "%02X", packet.source)) dst=\(String(format: "%02X", packet.target)) cmd=\(String(format: "%02X", packet.command)) idx=\(packet.index) data=\(packet.data.count)B plain=\(Self.hex(plain))")
             handle(packet)
         }
     }
@@ -302,7 +332,7 @@ final class LegacyPairingSession {
             serial = Array(packet.data[16...])
             crypto.setBleData(bleKey)
             let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
-            log("INIT 成功：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT arg=\(packet.index)）")
+            log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
             phase = .registering
             registerTicks = 0
             sendRegistrationRound()
@@ -313,8 +343,9 @@ final class LegacyPairingSession {
             log("5C 01：车机已接受本软件生成的 appKey（无需用户导出凭证）")
             crypto.setAppData(appKey)
             phase = .confirming
-            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
-                        index: 0, data: serial).packed())
+            let v = Self.addressVariants[activeVariant]
+            send(LegacyPacket(source: v.source, target: v.target, command: 0x5D,
+                              index: 0, data: serial).packed())
             scheduleTick()
 
         case (0x5D, 1):
@@ -330,11 +361,12 @@ final class LegacyPairingSession {
     }
 
     private func sendRegistrationRound() {
-        send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5C,
-                    index: 0, data: appKey).packed())
+        let v = Self.addressVariants[activeVariant]
+        send(LegacyPacket(source: v.source, target: v.target, command: 0x5C,
+                          index: 0, data: appKey).packed())
         if !serial.isEmpty {
-            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
-                        index: 0, data: serial).packed())
+            send(LegacyPacket(source: v.source, target: v.target, command: 0x5D,
+                              index: 0, data: serial).packed())
         }
     }
 
@@ -350,22 +382,25 @@ final class LegacyPairingSession {
         guard phase == .initial || phase == .registering || phase == .confirming else { return }
         registerTicks += 1
         if registerTicks > maxTicks {
-            log("自动配对超时（\(maxTicks)s）：车机未回 5D 01。请靠近车机、点亮仪表后重试；仍失败说明该固件 V3 通道不接受老协议注册帧。")
+            log("自动配对超时（\(maxTicks)s）：4 种寻址均发出 INIT 但车机无应答。请把完整 RX wire 日志发回，按车机实际应答的 src/dst 校准寻址。")
             fail()
             return
         }
         switch phase {
         case .initial:
-            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5B, index: 0, data: []).packed())
-            log("INIT 重发 \(registerTicks)/\(maxTicks)")
+            // 每轮换一种寻址：4 种 × 3~4 轮，14 秒内把 04→3E / 3E→04 / 3D→21 全覆盖
+            activeVariant = (activeVariant + 1) % Self.addressVariants.count
+            sendInit()
+            log("INIT 重发 \(registerTicks)/\(maxTicks) · 寻址 \(Self.addressVariants[activeVariant].label)")
         case .registering:
             if registerTicks == 2 {
                 log("现在请按一次车机电源键（只需这一次；一车可绑多机，不用解绑官方 App）")
             }
             sendRegistrationRound()
         case .confirming:
-            send(LegacyPacket(source: Self.src, target: Self.dst, command: 0x5D,
-                        index: 0, data: serial).packed())
+            let v = Self.addressVariants[activeVariant]
+            send(LegacyPacket(source: v.source, target: v.target, command: 0x5D,
+                              index: 0, data: serial).packed())
             log("等待 5D 01 重发 \(registerTicks)/\(maxTicks)")
         default:
             break

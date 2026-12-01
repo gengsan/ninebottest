@@ -293,6 +293,7 @@ final class DashboardController: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.pairing = nil
+                self.transport.txDiagnostics = false
                 self.log("自动配对未成功：已回退到自发帧分析（点亮仪表/拧电门后再试，或设置页点「自动配对」重试）")
             }
         }
@@ -309,11 +310,13 @@ final class DashboardController: ObservableObject {
                 KeychainCredentialStore.save(creds)
                 self.log("凭证已自动获取并写入 Keychain（用户无需导出）：SN=\(result.serial) · appKey=\(Self.maskHex(result.appKeyHex)) · bleKey=\(Self.maskHex(result.bleKeyHex))")
                 self.pairing = nil
+                self.transport.txDiagnostics = false
                 self.awaitingCredentialDiscovery = false
                 self.startSessionWithStoredCredentials()
             }
         }
         pairing = p
+        transport.txDiagnostics = true   // 配对期逐帧看写入类型/canSend，结束在成功/失败回调里关
         p.start(deviceName: name)
     }
 
