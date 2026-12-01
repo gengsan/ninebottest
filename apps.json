@@ -16,12 +16,12 @@
         {
           "version": "1.2.2",
           "build": 47,
-          "date": "2026-12-01T15:32:57Z",
-          "size": 1239259,
+          "date": "2026-12-01T23:15:37Z",
+          "size": 1257202,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "自动配对在真正需要按键时，于主界面醒目提示「请按一次车机电源键」：开始握手、等待按键、车机确认、成功/失败各有明确状态，失败可一键重试；设置页启动前也会先确认提示。保留 v1.2.1 的 TX 节流队列与青蓝霓虹图标。",
           "minOSVersion": "16.0",
-          "sha256": "c7272c2ad2ce23a6d28799cef3101be36069fd1594d1ec8b65ff4dcd0315434a"
+          "sha256": "49084aef3a8d46613c79ec99924281b7b2f388b73feca8d39681795889432f1c"
         }
       ]
     }
