@@ -14,12 +14,12 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.1.6",
-          "build": 41,
+          "version": "1.1.7",
+          "build": 42,
           "date": "2026-12-01T09:43:46Z",
           "size": 489111,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "凭证自动发现（连上自动试算并保存 SN/appEnc，下次复用）；握手零应答时 A~E 候选轮转重发；修复写入队列 canSend=false 静默丢包；凭证指纹日志。",
+          "localizedDescription": "修复空凭证漏洞：SN/appEnc 都为空的历史坏记录不再被当成有效凭证跑空握手，改为跳过并进入自动分析；设置页禁止保存空凭证并给出明确提示。",
           "minOSVersion": "16.0",
           "sha256": "733cb15956fe6be2cf2561082f950197bedfab23cf8d2774525c84cec517f88a"
         }

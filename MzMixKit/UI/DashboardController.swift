@@ -101,9 +101,11 @@ final class DashboardController: ObservableObject {
         discovery.eventLog = { [weak self] message in
             Task { @MainActor in self?.log("[凭证自动发现] \(message)") }
         }
-        if let creds = KeychainCredentialStore.load() {
+        if let creds = KeychainCredentialStore.loadValid() {
             amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
             log(creds.redactedSummary)
+        } else if KeychainCredentialStore.load() != nil {
+            log("检测到历史空凭证（SN/appEnc 未填），已忽略：请到设置页填入真凭证")
         }
         amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
         navSimpleModeEnabled = UserDefaults.standard.bool(forKey: "navSimpleModeEnabled")
@@ -129,8 +131,8 @@ final class DashboardController: ObservableObject {
 
     /// 启动投屏。投屏 BLE 帧用独立 cipher（counter 链独立），凭证来自 Keychain。
     func startProjection() {
-        guard let creds = KeychainCredentialStore.load() else {
-            log("[投屏] 无凭证：请先在设置页填 SN/appEnc")
+        guard let creds = KeychainCredentialStore.loadValid() else {
+            log("[投屏] 无有效凭证：请先在设置页填 SN/appEnc（空凭证无效）")
             return
         }
         let cipher = V3SessionCipher(serialNumber: creds.serialNumber, appEnc: creds.appEncInput,
@@ -234,6 +236,12 @@ final class DashboardController: ObservableObject {
     }
 
     func saveCredentials(_ credentials: NinebotBLECredentials) {
+        // v1.1.7：拒绝空凭证。实车日志曾出现 SN/appEnc 都 0 字节仍被保存，
+        // 握手拿空 key 跑完 A~E 全零应答——必须在保存入口就拦截并说清楚。
+        guard credentials.isValid else {
+            log("凭证未保存：SN 与 appEnc 都为空（且无原始 AES key）。请填入从九号 App 导出的 SN/appEnc 后再保存；空凭证会导致握手零应答。")
+            return
+        }
         KeychainCredentialStore.save(credentials)
         // v1.1.6：打脱敏指纹，便于确认填错/填漏（只含长度+哈希，不泄明文）
         log("凭证已安全存储（Keychain）[\(credentials.fingerprint)]")
@@ -243,7 +251,7 @@ final class DashboardController: ObservableObject {
 
     /// 用已存凭证建立 V3 会话并握手。抽成方法以便自动发现命中后立即复用。
     private func startSessionWithStoredCredentials() {
-        guard let creds = KeychainCredentialStore.load() else { return }
+        guard let creds = KeychainCredentialStore.loadValid() else { return }
         let s = V3ReadOnlySession(credentials: creds)
         s.attach { [weak self] bytes in self?.transport.send(bytes) }
         s.eventLog = { [weak self] message in
@@ -514,16 +522,21 @@ extension DashboardController: BLETransportDelegate {
             discoveryObservation.gattName = transport.connectedDeviceName ?? discoveryObservation.gattName
             discoveryObservation.bleIdentifier = transport.connectedIdentifier?.uuidString ?? ""
 
-            if KeychainCredentialStore.load() == nil {
-                // 无凭证：不建会话，进入自动发现，等车机自发加密帧做 MIC 验证。
+            // v1.1.7：用 loadValid() 而非 load()。历史空凭证记录（SN/appEnc 都空）
+            // 必须视为无凭证，否则会拿空 key 跑完 A~E、跳过自动发现。
+            if let creds = KeychainCredentialStore.loadValid() {
+                awaitingCredentialDiscovery = false
+                startSessionWithStoredCredentials()
+                log("GATT 已连接（特征值就绪），读到有效凭证，开始 V3 握手 [\(creds.fingerprint)]")
+            } else {
+                // 无有效凭证（含空凭证坏记录）：不建会话，进入自动发现。
                 awaitingCredentialDiscovery = true
                 session = nil
                 connectionState = .handshaking
-                log("GATT 已连接，但 Keychain 无凭证 → 自动分析凭证中（从 GATT 名提取 SN + 车机自发帧验证密钥，请点亮仪表）")
-            } else {
-                awaitingCredentialDiscovery = false
-                startSessionWithStoredCredentials()
-                log("GATT 已连接（特征值就绪），读到已存凭证，开始 V3 握手")
+                let hadBadRecord = KeychainCredentialStore.load() != nil
+                log(hadBadRecord
+                    ? "GATT 已连接，但 Keychain 里是空凭证（SN/appEnc 未填）→ 已跳过无效握手，进入自动分析；请到设置页填入真凭证或点亮仪表等自发帧"
+                    : "GATT 已连接，但 Keychain 无有效凭证 → 自动分析凭证中（从 GATT 名提取 SN + 车机自发帧验证密钥，请点亮仪表）")
             }
         }
         if state == .disconnected || state == .failed {

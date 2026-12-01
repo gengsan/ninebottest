@@ -27,6 +27,19 @@ struct NinebotBLECredentials: Codable, Equatable {
         "设备 \(deviceName.prefix(4))… · SN \(String(serialNumber.prefix(4)))…"
     }
 
+    /// v1.1.7：凭证是否真正可用。
+    /// 实车教训：曾存过一条 SN/appEnc 都为空的记录（指纹 #811C9DC5 = 空串哈希），
+    /// 但 App 只看「记录存在」就当有凭证，拿空 key 跑完 A~E 全部候选、车机零应答。
+    /// 只有两种有效形态：SN+appEnc 均非空，或自动发现命中的合法 32 位 hex 原始 key。
+    var isValid: Bool {
+        if let raw = rawAESKeyHex, raw.count == 32,
+           raw.unicodeScalars.allSatisfy({ CharacterSet.hexDigits.contains($0) }) {
+            return true
+        }
+        return !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !appEncInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// v1.1.6 诊断指纹：只含长度 + 32 位 FNV-1a 哈希前 8 hex，
     /// 用于确认"填入的凭证是否就是上次那份 / 是否填错"，不泄露任何明文片段。
     var fingerprint: String {
@@ -52,6 +65,13 @@ enum KeychainCredentialStore {
     static func load() -> NinebotBLECredentials? {
         guard let data = query(kSecMatchLimit: kSecMatchLimitOne) else { return nil }
         return try? JSONDecoder().decode(NinebotBLECredentials.self, from: data)
+    }
+
+    /// v1.1.7：只返回真正可用的凭证。空 SN/appEnc 的历史坏记录视为无凭证，
+    /// 避免握手拿空 key 白跑 A~E、跳过自动发现。
+    static func loadValid() -> NinebotBLECredentials? {
+        guard let creds = load(), creds.isValid else { return nil }
+        return creds
     }
 
     static func save(_ credentials: NinebotBLECredentials) {

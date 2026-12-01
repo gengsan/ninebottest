@@ -24,14 +24,18 @@ struct SettingsView: View {
                     TextField("车机 GATT 名", text: $deviceName)
                     SecureField("appEnc 原文", text: $appEncInput)
                     TextField("车辆 SN", text: $serialNumber)
+                    let draft = NinebotBLECredentials(deviceName: deviceName,
+                                                      appEncInput: appEncInput,
+                                                      serialNumber: serialNumber)
                     Button("保存到 Keychain") {
-                        controller.saveCredentials(NinebotBLECredentials(
-                            deviceName: deviceName,
-                            appEncInput: appEncInput,
-                            serialNumber: serialNumber))
+                        controller.saveCredentials(draft)
                     }
-                    Text("凭证只存 Keychain，不写日志、不进导出包。")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .disabled(!draft.isValid)
+                    Text(draft.isValid
+                         ? "凭证有效，可保存。只存 Keychain，不写日志、不进导出包。"
+                         : "⚠️ SN 和 appEnc 至少要填一项（建议都填）。空凭证已禁止保存——实车证明空凭证会让握手全部零应答。")
+                        .font(.caption)
+                        .foregroundStyle(draft.isValid ? .secondary : .orange)
                     Button("自动分析凭证（连接后一键）") {
                         controller.runAutoCredentialDiscovery()
                         dismiss()
