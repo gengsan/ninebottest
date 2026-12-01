@@ -33,7 +33,11 @@ struct NinebotBLECredentials: Codable, Equatable {
     /// 只有两种有效形态：SN+appEnc 均非空，或自动发现命中的合法 32 位 hex 原始 key。
     var isValid: Bool {
         if let raw = rawAESKeyHex, raw.count == 32,
-           raw.unicodeScalars.allSatisfy({ CharacterSet.hexDigits.contains($0) }) {
+           raw.unicodeScalars.allSatisfy({ c in
+               (c.value >= 48 && c.value <= 57) ||   // 0-9
+               (c.value >= 65 && c.value <= 70) ||   // A-F
+               (c.value >= 97 && c.value <= 102)     // a-f
+           }) {
             return true
         }
         return !serialNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
