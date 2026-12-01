@@ -16,12 +16,12 @@
         {
           "version": "1.1.9",
           "build": 44,
-"date": "2026-12-01T14:21:59Z",
-          "size": 507488,
+          "date": "2026-12-01T14:34:54Z",
+          "size": 508837,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修正自动配对寻址：轮询 04→3E / 3E→04 / 3D→21 四种寻址（按历史实车应答解出的地址），配对期开启逐帧 TX 诊断并记录全部 RX 原文。",
           "minOSVersion": "16.0",
-          "sha256": "ea50461de33bb2026a2b02d7f8d64c3a0238a633d1e5653992e9a5a55ab73884"
+          "sha256": "66ad7b6eec7c3c92c7ab5f2b8a174d897d760d1b5ec3241c615170e01c98ed5d"
         }
       ]
     }
