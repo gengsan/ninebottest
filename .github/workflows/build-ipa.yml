@@ -65,9 +65,13 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' MzMixKit/Info.plist)
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" MzMixKit/Info.plist
+          # build 号由 apps.json 开发者显式维护（发布新版时才递增），不再用 GITHUB_RUN_NUMBER。
+          # 否则任何一次 push（哪怕只改 workflow/文档）都会让 build 递增，已安装用户被误判「有新版本」。
+          FEED_BUILD=$(python3 -c "import json; print(json.load(open('apps.json'))['apps'][0]['versions'][0].get('build', 0))")
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${FEED_BUILD}" MzMixKit/Info.plist
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
-          echo "CFBundleShortVersionString = $VER, CFBundleVersion = ${GITHUB_RUN_NUMBER}"
+          echo "FEED_BUILD=$FEED_BUILD" >> "$GITHUB_ENV"
+          echo "CFBundleShortVersionString = $VER, CFBundleVersion = ${FEED_BUILD} (from apps.json, not run number)"
 
       - name: Build (device, unsigned)
         run: |
@@ -118,7 +122,9 @@ jobs:
           cp build/MzMixKit-unsigned.ipa dist/MzMixKit-unsigned.ipa
           SIZE=$(stat -f%z dist/MzMixKit-unsigned.ipa)
           SHA=$(shasum -a 256 dist/MzMixKit-unsigned.ipa | awk '{print $1}')
-          BUILD_NUM=${GITHUB_RUN_NUMBER}
+          # build 号读 apps.json（开发者维护），不再写 GITHUB_RUN_NUMBER——否则每次 push 都递增，
+          # 用户装了当前版本仍被提示「有新版本」。
+          BUILD_NUM=${FEED_BUILD:-$(python3 -c "import json; print(json.load(open('apps.json'))['apps'][0]['versions'][0].get('build',0))")}
           DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           echo "size=$SIZE build=$BUILD_NUM sha=$SHA"
           python3 - "$SIZE" "$BUILD_NUM" "$DATE_ISO" "$SHA" <<'PY'
@@ -134,12 +140,13 @@ jobs:
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          # 下载直链指向 dist/ 仓库副本，经 jsDelivr CDN 加速（国内可达）。
+          # 下载直链指向 dist/ 仓库副本，经 ghfast 代理 GitHub raw（国内可达、无缓存）。
           # 不再依赖 GitHub Release（已按用户要求停用并清空历史 Release）。
-          # URL 带版本号查询参数天然防缓存错版；下方 Purge 步骤主动清 CDN 缓存。
+          # 2026-12-01：从 jsDelivr 切回 ghfast —— jsDelivr 在部分手机网络下无法下载 IPA，
+          # 且 URL 带 ?v= 查询参数经 nsk-sign/sidestore scheme 百分号编码后易被侧载工具解析失败。
+          # ghfast 与 apps.json 更新源同域名（手机已验证可达），透明代理无缓存，URL 不带查询串。
           ver["downloadURL"] = (
-              "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa"
-              + f"?v={ver['version']}-b{build}"
+              "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa"
           )
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
