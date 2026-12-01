@@ -40,6 +40,12 @@ struct SettingsView: View {
                          : "⚠️ SN 和 appEnc 至少要填一项（建议都填）。空凭证已禁止保存——实车证明空凭证会让握手全部零应答。")
                         .font(.caption)
                         .foregroundStyle(credentialDraft.isValid ? Color.secondary : Color.orange)
+                    Button("自动配对获取凭证（无需导出，推荐）") {
+                        controller.startAutoPairing()
+                        dismiss()
+                    }
+                    Text("软件自己生成 16B appKey，走车机三段式注册让车机记住；通常只需注册时按一次车机电源键（一车可绑多机、无需解绑官方 App）。成功后凭证写入 Keychain，以后连接全自动。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button("自动分析凭证（连接后一键）") {
                         controller.runAutoCredentialDiscovery()
                         dismiss()

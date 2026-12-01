@@ -44,6 +44,9 @@ final class DashboardController: ObservableObject {
     private var navEngine = CyclingNavigationEngine()
     private var amapClient: AmapWebServiceClient?
     private var session: V3ReadOnlySession?
+    /// 老协议自动配对（v1.1.8）：无凭证时软件自生成 appKey，走 0x5B→0x5C→0x5D 让车机记住，
+    /// 用户无需从官方 App 导出凭证。配对成功后复用 V3 会话读遥测。
+    private var pairing: LegacyPairingSession?
     /// 凭证自动发现（v1.1.5）：连接后从 GATT 名 + 自发加密帧自动推导凭证并存 Keychain。
     private var discovery = CredentialAutoDiscovery()
     private var discoveryObservation = CredentialAutoDiscovery.Observation()
@@ -263,6 +266,60 @@ final class DashboardController: ObservableObject {
         session = s
         connectionState = .handshaking
         s.startHandshake()
+    }
+
+    // MARK: - 自动配对（v1.1.8，凭证全自动获取）
+
+    /// 无凭证时启动老协议配对：软件自生成 appKey → 车机记住 → 存 Keychain。
+    /// 用户唯一可能的动作是注册时按一次车机电源键（一车可绑多机，无需解绑官方 App）。
+    func startAutoPairing() {
+        guard transport.isReady else {
+            log("自动配对失败：请先手选连接车机")
+            return
+        }
+        let name = transport.connectedDeviceName ?? ""
+        guard !name.isEmpty else {
+            log("自动配对失败：拿不到车机 GATT 名（SN 来源）")
+            return
+        }
+        let p = LegacyPairingSession()
+        p.eventLog = { [weak self] message in
+            Task { @MainActor in self?.log(message) }
+        }
+        p.onSendFrame = { [weak self] bytes in
+            self?.transport.send(bytes)
+        }
+        p.onFailure = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.pairing = nil
+                self.log("自动配对未成功：已回退到自发帧分析（点亮仪表/拧电门后再试，或设置页点「自动配对」重试）")
+            }
+        }
+        p.onSuccess = { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                // 车机已记住我们生成的 appKey：以 appKey 作为 appEnc 存 Keychain，
+                // SN 用 INIT 回包解出的真实值，下次连接直接握手，不再配对。
+                let creds = NinebotBLECredentials(
+                    deviceName: name,
+                    appEncInput: result.appKeyHex,
+                    serialNumber: result.serial,
+                    scooterKey: result.bleKeyHex)
+                KeychainCredentialStore.save(creds)
+                self.log("凭证已自动获取并写入 Keychain（用户无需导出）：SN=\(result.serial) · appKey=\(Self.maskHex(result.appKeyHex)) · bleKey=\(Self.maskHex(result.bleKeyHex))")
+                self.pairing = nil
+                self.awaitingCredentialDiscovery = false
+                self.startSessionWithStoredCredentials()
+            }
+        }
+        pairing = p
+        p.start(deviceName: name)
+    }
+
+    private static func maskHex(_ s: String) -> String {
+        guard s.count > 4 else { return "****" }
+        return String(s.prefix(2)) + "…" + String(s.suffix(2))
     }
 
     /// 设置页手动触发：用已缓存的车机自发帧重新分析凭证。
@@ -529,14 +586,16 @@ extension DashboardController: BLETransportDelegate {
                 startSessionWithStoredCredentials()
                 log("GATT 已连接（特征值就绪），读到有效凭证，开始 V3 握手 [\(creds.fingerprint)]")
             } else {
-                // 无有效凭证（含空凭证坏记录）：不建会话，进入自动发现。
+                // 无有效凭证（含空凭证坏记录）：v1.1.8 先走老协议自动配对，
+                // 软件自己生成 appKey 让车机记住，用户完全不用导出凭证。
                 awaitingCredentialDiscovery = true
                 session = nil
                 connectionState = .handshaking
                 let hadBadRecord = KeychainCredentialStore.load() != nil
                 log(hadBadRecord
-                    ? "GATT 已连接，但 Keychain 里是空凭证（SN/appEnc 未填）→ 已跳过无效握手，进入自动分析；请到设置页填入真凭证或点亮仪表等自发帧"
-                    : "GATT 已连接，但 Keychain 无有效凭证 → 自动分析凭证中（从 GATT 名提取 SN + 车机自发帧验证密钥，请点亮仪表）")
+                    ? "GATT 已连接，但 Keychain 里是空凭证 → 已跳过无效握手，启动自动配对获取凭证"
+                    : "GATT 已连接，Keychain 无凭证 → 启动自动配对（软件自生成凭证，无需用户导出）")
+                startAutoPairing()
             }
         }
         if state == .disconnected || state == .failed {
@@ -552,6 +611,12 @@ extension DashboardController: BLETransportDelegate {
         if rxChunkCount <= 3 || probeActive {
             let hex = data.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
             log("RX#\(rxChunkCount) \(data.count)B: \(hex)")
+        }
+        // v1.1.8：配对期间车机回的是老协议加密帧，交给配对会话解密切帧，
+        // 不走 V3 FrameAccumulator（帧长公式虽同为 len+13，尾部结构不同）。
+        if let pairing, pairing.phase != .done && pairing.phase != .failed {
+            pairing.feed(Array(data))
+            return
         }
         let frames = frameAccumulator.feed(Array(data))
         for frame in frames {

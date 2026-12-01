@@ -14,12 +14,12 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.1.7",
-          "build": 42,
+          "version": "1.1.8",
+          "build": 43,
           "date": "2026-12-01T13:30:16Z",
           "size": 491389,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "修复空凭证漏洞：SN/appEnc 都为空的历史坏记录不再被当成有效凭证跑空握手，改为跳过并进入自动分析；设置页禁止保存空凭证并给出明确提示。",
+          "localizedDescription": "凭证改为软件自动获取：连接车机后自动生成 16B 配对键，走车机三段式注册写 Keychain，无需从官方 App 导出凭证；注册通常只需按一次车机键。",
           "minOSVersion": "16.0",
           "sha256": "8498897ad680541d3d218fe0cc199792f50430f046108e363b4899d17ce62481"
         }
