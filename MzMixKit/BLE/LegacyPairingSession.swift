@@ -261,6 +261,8 @@ final class LegacyPairingSession {
         AddressVariant(source: 0x04, target: 0x3E, index: 1, label: "04→3E/1"),  // 实证 idx=1
     ]
     private var activeVariant = 0
+    /// v1.2.0：注册降频——每次 tick 只发一帧，5C/5D 交替，避免连发打满 iOS 写缓冲导致 canSend 死锁。
+    private var registrationSend5D = false
 
     /// 用户接受一次按键：注册阶段每 1 秒发一组注册帧，按键后车机回 5C 01。
     func start(deviceName: String) {
@@ -271,6 +273,7 @@ final class LegacyPairingSession {
         self.bleKey = []
         self.registerTicks = 0
         self.activeVariant = 0
+        self.registrationSend5D = false
         self.phase = .initial
         self.rxBuffer.removeAll()
         crypto = LegacyNbCrypto()
@@ -335,7 +338,7 @@ final class LegacyPairingSession {
             log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
             phase = .registering
             registerTicks = 0
-            sendRegistrationRound()
+            // v1.2.0：不在此立即发帧——交给 1s 后的 tick 统一节奏，避免 INIT 应答与首帧注册挤在同一瞬间打满缓冲。
             scheduleTick()
 
         case (0x5C, 1):
@@ -360,14 +363,20 @@ final class LegacyPairingSession {
         }
     }
 
+    /// v1.2.0：注册降频，每次只发一帧；首帧 always 5C（带 appKey），之后 5C/5D 交替。
+    /// b44 旧实现每次 tick 连发 5C+5D 两帧，把 iOS 写缓冲瞬间打满 → canSend 持续 false → 队列死锁。
     private func sendRegistrationRound() {
         let v = Self.addressVariants[activeVariant]
-        send(LegacyPacket(source: v.source, target: v.target, command: 0x5C,
-                          index: 0, data: appKey).packed())
-        if !serial.isEmpty {
+        if registrationSend5D && !serial.isEmpty {
             send(LegacyPacket(source: v.source, target: v.target, command: 0x5D,
                               index: 0, data: serial).packed())
+            log("注册帧：5D（SN 确认）")
+        } else {
+            send(LegacyPacket(source: v.source, target: v.target, command: 0x5C,
+                              index: 0, data: appKey).packed())
+            log("注册帧：5C（appKey）")
         }
+        registrationSend5D.toggle()
     }
 
     private func scheduleTick() {

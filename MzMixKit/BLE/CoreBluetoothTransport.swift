@@ -48,6 +48,10 @@ final class CoreBluetoothTransport: NSObject {
     /// 未发出的帧先入队，等 peripheralIsReady(toSendWriteWithoutResponse:) 回调再补发。
     private var pendingWrites: [[UInt8]] = []
     private static let maxPendingWrites = 32
+    /// v1.2.0：定时兜底 flush。iOS 的 peripheralIsReady 回调在写队列打满后可能不再触发
+    /// （实车 b44：canSend 从某刻起持续 false、回调再也不来、队列涨到 32 溢出）。
+    /// 每 0.3s 主动检查一次 canSend，恢复 true 时立即补发，避免永久卡死。
+    private var flushTimer: Timer?
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
     /// 持久化到 UserDefaults：跨启动可用「重连上次设备」。
@@ -149,15 +153,34 @@ final class CoreBluetoothTransport: NSObject {
         connectTimeoutTimer = nil
         fallbackScanTimer?.invalidate()
         fallbackScanTimer = nil
+        stopFlushTimer()
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeCharacteristic = nil
         notifyCharacteristic = nil
+        clearPendingWrites(reason: "连接断开")
+        delegate?.transport(self, didChangeState: .disconnected)
+    }
+
+    /// v1.2.0：集中清队列，跨会话复用通道时不让上一会话残留帧污染新连接（b44 二次会话 INIT 全丢的根因）。
+    private func clearPendingWrites(reason: String) {
         if !pendingWrites.isEmpty {
-            eventLog?("连接断开：清空 \(pendingWrites.count) 帧未发出的 TX 队列")
+            eventLog?("\(reason)：清空 \(pendingWrites.count) 帧未发出的 TX 队列")
             pendingWrites.removeAll()
         }
-        delegate?.transport(self, didChangeState: .disconnected)
+    }
+
+    /// v1.2.0：定时兜底 flush 的生命周期。GATT ready 后启动，断开/失败时停止。
+    private func startFlushTimer() {
+        flushTimer?.invalidate()
+        flushTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
+            self?.flushPendingWrites()
+        }
+    }
+
+    private func stopFlushTimer() {
+        flushTimer?.invalidate()
+        flushTimer = nil
     }
 
     func send(_ bytes: [UInt8]) {
@@ -190,13 +213,38 @@ final class CoreBluetoothTransport: NSObject {
 
     /// 系统通知可再次 writeWithoutResponse 时补发排队帧。
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard peripheral === self.peripheral else { return }
+        flushPendingWrites(tag: "就绪回调")
+    }
+
+    /// v1.2.0：逐帧补发。每写一帧都重新检查 canSend，iOS 缓冲再次打满时立即停手，
+    /// 剩余帧留在队列等下一次回调/定时兜底——避免旧实现「一次性全写又打满 → 回调再也不来」的死锁。
+    private func flushPendingWrites(tag: String = "定时兜底") {
         guard !pendingWrites.isEmpty else { return }
-        guard let characteristic = writeCharacteristic, peripheral === self.peripheral else { return }
-        let queued = pendingWrites
-        pendingWrites.removeAll()
-        eventLog?("TX 就绪回调：补发 \(queued.count) 帧（canSend=true）")
-        for bytes in queued {
-            peripheral.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
+        guard let characteristic = writeCharacteristic, let p = peripheral else { return }
+        // 只补发 withoutResponse 帧（withResponse 从不入队）；withResponse 特征下走直接写。
+        let props = characteristic.properties
+        let writeType: CBCharacteristicWriteType = props.contains(.writeWithoutResponse)
+            ? .withoutResponse : .withResponse
+        if writeType == .withResponse {
+            let queued = pendingWrites
+            pendingWrites.removeAll()
+            for bytes in queued { p.writeValue(Data(bytes), for: characteristic, type: .withResponse) }
+            return
+        }
+        var sent = 0
+        while !pendingWrites.isEmpty {
+            guard p.canSendWriteWithoutResponse else { break }
+            let bytes = pendingWrites.removeFirst()
+            p.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
+            sent += 1
+        }
+        if sent > 0 {
+            if txDiagnostics {
+                eventLog?("TX \(tag)：补发 \(sent) 帧，队列剩 \(pendingWrites.count) 帧（canSend=\(p.canSendWriteWithoutResponse)）")
+            } else if !pendingWrites.isEmpty {
+                eventLog?("TX \(tag)：补发 \(sent) 帧，队列仍积压 \(pendingWrites.count) 帧")
+            }
         }
     }
 
@@ -316,6 +364,8 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        stopFlushTimer()
+        clearPendingWrites(reason: "车机断开")
         delegate?.transport(self, didChangeState: .disconnected)
     }
 }
@@ -348,6 +398,9 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
         }
         if isReady {
             rememberedPeripheralIdentifier = peripheral.identifier
+            // v1.2.0：新连接特征就绪 → 清掉上一会话残留 TX + 启动定时兜底 flush
+            clearPendingWrites(reason: "GATT 就绪")
+            startFlushTimer()
             delegate?.transport(self, didChangeState: .ready)
         }
     }
