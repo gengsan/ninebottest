@@ -31,7 +31,11 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     statusBar
 
-                    if let last = controller.diagnostics.last {
+                    // v1.2.2：配对期用户操作提示优先占用这行，确保「按一次车机电源键」显眼可见；
+                    // 非配对期仍显示最后一条诊断，保持原有信息密度。
+                    if controller.pairingPrompt != nil {
+                        pairingNotice
+                    } else if let last = controller.diagnostics.last {
                         Text(last)
                             .font(.caption2)
                             .foregroundStyle(controller.connectionState == .failed
@@ -94,6 +98,73 @@ struct ContentView: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(panelColor))
                 .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
+        }
+    }
+
+    // MARK: - 自动配对提示（v1.2.2）
+
+    @ViewBuilder
+    private var pairingNotice: some View {
+        if let prompt = controller.pairingPrompt {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: pairingIcon(prompt.tone))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(pairingTint(prompt.tone))
+                    Text(prompt.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(pairingTint(prompt.tone))
+                    Spacer(minLength: 0)
+                }
+                Text(prompt.detail)
+                    .font(.caption)
+                    .foregroundStyle(textMain)
+                    .fixedSize(horizontal: false, vertical: true)
+                if prompt.tone == .error {
+                    HStack(spacing: 10) {
+                        Button("重试") { controller.startAutoPairing() }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderedProminent)
+                            .tint(pairingTint(prompt.tone))
+                        Button("关闭") { controller.pairingPrompt = nil }
+                            .font(.caption)
+                            .foregroundStyle(textMuted)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(pairingBackground(prompt.tone)))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(pairingTint(prompt.tone).opacity(0.55), lineWidth: 1))
+            .transition(.opacity)
+        }
+    }
+
+    private func pairingTint(_ tone: PairingUserPrompt.Tone) -> Color {
+        switch tone {
+        case .action: return Color(hex: 0xf59e0b)
+        case .success: return Color(hex: 0x10b981)
+        case .error: return Color(hex: 0xf87171)
+        case .info: return accentColor
+        }
+    }
+
+    private func pairingBackground(_ tone: PairingUserPrompt.Tone) -> Color {
+        switch tone {
+        case .action: return Color(hex: 0x3a2a10)
+        case .success: return Color(hex: 0x10302a)
+        case .error: return Color(hex: 0x3b1a1a)
+        case .info: return panelColor
+        }
+    }
+
+    private func pairingIcon(_ tone: PairingUserPrompt.Tone) -> String {
+        switch tone {
+        case .action: return "hand.tap.fill"
+        case .success: return "checkmark.circle.fill"
+        case .error: return "exclamationmark.triangle.fill"
+        case .info: return "hourglass"
         }
     }
 

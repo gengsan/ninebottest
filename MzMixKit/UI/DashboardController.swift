@@ -1,6 +1,18 @@
 import Foundation
 import Combine
 
+/// 自动配对期间的界面提示。v1.2.2：按车机电源键这类需要用户配合的动作，
+/// 必须在界面显眼位置、且只在真正需要时提示，而不是只写进诊断日志。
+struct PairingUserPrompt: Equatable {
+    enum Tone: Equatable {
+        case info, action, success, error
+    }
+
+    let title: String
+    let detail: String
+    let tone: Tone
+}
+
 /// 主控制器。对齐 IPA 的 `DashboardController`（v1.4.1 新增
 /// `@Published navSimpleModeEnabled`，带 didSet 触发静态切换即时刷新）。
 @MainActor
@@ -23,6 +35,8 @@ final class DashboardController: ObservableObject {
     @Published var batteryCalibration = BatteryCalibrationStatus()
     @Published var amapKey: String = ""
     @Published var diagnostics: [String] = []
+    /// 自动配对的用户操作提示（如「请按一次车机电源键」）；nil 表示无需提示。
+    @Published var pairingPrompt: PairingUserPrompt?
     @Published var navDestination: String = ""
     @Published var demoMode: Bool = false
     @Published var navHUD: NavigationHUDState? {
@@ -182,6 +196,7 @@ final class DashboardController: ObservableObject {
     var lastDeviceIdentifier: UUID? { transport.lastDeviceIdentifier }
 
     func disconnect() {
+        pairingPrompt = nil
         stopPolling()
         stopCredentialProbe()
         transport.disconnect()
@@ -274,17 +289,62 @@ final class DashboardController: ObservableObject {
     /// 用户唯一可能的动作是注册时按一次车机电源键（一车可绑多机，无需解绑官方 App）。
     func startAutoPairing() {
         guard transport.isReady else {
-            log("自动配对失败：请先手选连接车机")
+            let message = "请先手选连接车机，再开始自动配对"
+            log("自动配对失败：\(message)")
+            pairingPrompt = PairingUserPrompt(
+                title: "请先连接车机",
+                detail: message,
+                tone: .error)
             return
         }
         let name = transport.connectedDeviceName ?? ""
         guard !name.isEmpty else {
-            log("自动配对失败：拿不到车机 GATT 名（SN 来源）")
+            let message = "拿不到车机 GATT 名（SN 来源），请重连后重试"
+            log("自动配对失败：\(message)")
+            pairingPrompt = PairingUserPrompt(
+                title: "无法获取车机信息",
+                detail: message,
+                tone: .error)
             return
         }
         let p = LegacyPairingSession()
         p.eventLog = { [weak self] message in
             Task { @MainActor in self?.log(message) }
+        }
+        // v1.2.2：阶段驱动 UI 提示，确保「按一次车机电源键」出现在真正需要按键的注册阶段，
+        // 而不是只在诊断日志里写一行，用户看不到。
+        p.onPhaseChange = { [weak self] phase in
+            guard let self else { return }
+            switch phase {
+            case .idle:
+                self.pairingPrompt = nil
+            case .initial:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "正在自动获取凭证…",
+                    detail: "正在与车机建立配对握手，请保持车机在旁边。",
+                    tone: .info)
+            case .registering:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "请按一次车机电源键",
+                    detail: "点亮仪表并在车机确认提示时按一次电源键（只需这一次）。一车可绑多机，无需解绑官方 App。",
+                    tone: .action)
+                self.log("[自动配对] 界面已提示：请按一次车机电源键以确认配对")
+            case .confirming:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "车机已确认，正在保存凭证…",
+                    detail: "配对已被接受，正在写入 Keychain 并建立遥测连接，请稍候。",
+                    tone: .info)
+            case .done:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "配对成功，凭证已保存",
+                    detail: "正在建立遥测连接…",
+                    tone: .success)
+            case .failed:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "自动配对未完成",
+                    detail: "请按一次车机电源键点亮仪表后，点「重试」或在设置页重新自动配对。日志已上传供分析。",
+                    tone: .error)
+            }
         }
         p.onSendFrame = { [weak self] bytes in
             self?.transport.send(bytes)
@@ -602,6 +662,7 @@ extension DashboardController: BLETransportDelegate {
             }
         }
         if state == .disconnected || state == .failed {
+            pairingPrompt = nil
             stopPolling()
             session = nil
             awaitingCredentialDiscovery = false
@@ -641,6 +702,7 @@ extension DashboardController: BLETransportDelegate {
             let wasReady = session.isReady
             apply(session.handle(frame: frame))
             if !wasReady && session.isReady {
+                pairingPrompt = nil
                 connectionState = .ready
                 startPolling()
                 snapshot.bleConnected = true

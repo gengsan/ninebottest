@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var writeValue: String = ""
     @State private var writeArmed: Bool = false
     @State private var showWriteConfirm: Bool = false
+    @State private var showPairingConfirm: Bool = false
     @State private var tftTargetIP: String = TFTProjectionConfig().targetIP
     @State private var tftVideoPort: String = String(TFTProjectionConfig().videoPort)
     @State private var tftFPS: Int = TFTProjectionConfig().fps
@@ -41,10 +42,9 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(credentialDraft.isValid ? Color.secondary : Color.orange)
                     Button("自动配对获取凭证（无需导出，推荐）") {
-                        controller.startAutoPairing()
-                        dismiss()
+                        showPairingConfirm = true
                     }
-                    Text("软件自己生成 16B appKey，走车机三段式注册让车机记住；通常只需注册时按一次车机电源键（一车可绑多机、无需解绑官方 App）。成功后凭证写入 Keychain，以后连接全自动。")
+                    Text("软件自己生成 16B appKey，走车机三段式注册让车机记住。触发后界面会在真正需要时提示「请按一次车机电源键」——按提示点亮/确认车机即可（一车可绑多机、无需解绑官方 App）。成功后凭证写入 Keychain，以后连接全自动。")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("自动分析凭证（连接后一键）") {
                         controller.runAutoCredentialDiscovery()
@@ -286,6 +286,15 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .alert("开始自动配对？", isPresented: $showPairingConfirm) {
+                Button("开始配对") {
+                    controller.startAutoPairing()
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("配对过程中主界面会明确提示「请按一次车机电源键」。看到提示后再按车机电源键点亮/确认即可；一车可绑多机，不用解绑官方 App。")
             }
         }
     }

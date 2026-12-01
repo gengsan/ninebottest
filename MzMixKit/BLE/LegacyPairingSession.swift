@@ -231,6 +231,8 @@ final class LegacyPairingSession {
     var onSendFrame: (([UInt8]) -> Void)?
     var onSuccess: ((Result) -> Void)?
     var onFailure: (() -> Void)?
+    /// v1.2.2：阶段变化回调，供 UI 在「需要按一次车机电源键」的准确时机弹出明确提示。
+    var onPhaseChange: ((Phase) -> Void)?
 
     private(set) var phase: Phase = .idle
     private var crypto = LegacyNbCrypto()
@@ -274,7 +276,7 @@ final class LegacyPairingSession {
         self.registerTicks = 0
         self.activeVariant = 0
         self.registrationSend5D = false
-        self.phase = .initial
+        setPhase(.initial)
         self.rxBuffer.removeAll()
         crypto = LegacyNbCrypto()
         crypto.setName(deviceName)
@@ -294,6 +296,13 @@ final class LegacyPairingSession {
     func stop() {
         timer?.invalidate()
         timer = nil
+    }
+
+    /// 统一入口：阶段变化时通知 UI，避免在 TX/RX 回调里散落界面状态更新。
+    private func setPhase(_ newPhase: Phase) {
+        guard phase != newPhase else { return }
+        phase = newPhase
+        onPhaseChange?(newPhase)
     }
 
     /// 把通知原始字节喂进来；按 5A A5 [len] + len+13 切帧后解密。
@@ -336,7 +345,7 @@ final class LegacyPairingSession {
             crypto.setBleData(bleKey)
             let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
             log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
-            phase = .registering
+            setPhase(.registering)
             registerTicks = 0
             // v1.2.1：传输层已改 0.15s 节流队列（不再瞬时连发打满缓冲），恢复请求-应答节奏：
             // INIT 应答一到立即发首帧 5C，给用户留出按键窗口，后续 tick 再每秒重发。
@@ -348,7 +357,7 @@ final class LegacyPairingSession {
             // 配对确认：车机接受了我们的 appKey，切 k2 后补 0x5D 落表
             log("5C 01：车机已接受本软件生成的 appKey（无需用户导出凭证）")
             crypto.setAppData(appKey)
-            phase = .confirming
+            setPhase(.confirming)
             let v = Self.addressVariants[activeVariant]
             send(LegacyPacket(source: v.source, target: v.target, command: 0x5D,
                               index: 0, data: serial).packed())
@@ -421,7 +430,7 @@ final class LegacyPairingSession {
 
     private func succeed() {
         stop()
-        phase = .done
+        setPhase(.done)
         let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
         onSuccess?(Result(serial: sn.isEmpty ? deviceName : sn,
                           bleKeyHex: Self.hex(bleKey),
@@ -431,7 +440,7 @@ final class LegacyPairingSession {
 
     private func fail() {
         stop()
-        phase = .failed
+        setPhase(.failed)
         onFailure?()
     }
 
