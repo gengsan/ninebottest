@@ -26,6 +26,22 @@ struct NinebotBLECredentials: Codable, Equatable {
     var redactedSummary: String {
         "设备 \(deviceName.prefix(4))… · SN \(String(serialNumber.prefix(4)))…"
     }
+
+    /// v1.1.6 诊断指纹：只含长度 + 32 位 FNV-1a 哈希前 8 hex，
+    /// 用于确认"填入的凭证是否就是上次那份 / 是否填错"，不泄露任何明文片段。
+    var fingerprint: String {
+        func h(_ s: String) -> String {
+            var value: UInt32 = 2166136261
+            for b in s.utf8 {
+                value ^= UInt32(b)
+                value = value &* 16777619
+            }
+            return String(format: "%08X", value)
+        }
+        let raw = rawAESKeyHex.map { "rawKey:\($0.count)B/#\(h($0))" }
+        return "SN \(serialNumber.count)B/#\(h(serialNumber)) · appEnc \(appEncInput.count)B/#\(h(appEncInput))"
+            + (raw.map { " · \($0)" } ?? "")
+    }
 }
 
 /// Keychain 封装。对齐 IPA 的 `KeychainCredentialStore`。

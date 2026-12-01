@@ -44,6 +44,10 @@ final class CoreBluetoothTransport: NSObject {
     private var loggedAdvDevices: Set<UUID> = []
     /// TX 写入诊断开关：仅凭证探测期开启，避免常规轮询每 0.1s 刷屏。
     var txDiagnostics = false
+    /// v1.1.6：canSendWriteWithoutResponse=false 时 iOS 会静默丢弃 writeWithoutResponse。
+    /// 未发出的帧先入队，等 peripheralIsReady(toSendWriteWithoutResponse:) 回调再补发。
+    private var pendingWrites: [[UInt8]] = []
+    private static let maxPendingWrites = 32
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
     /// 持久化到 UserDefaults：跨启动可用「重连上次设备」。
@@ -149,6 +153,10 @@ final class CoreBluetoothTransport: NSObject {
         peripheral = nil
         writeCharacteristic = nil
         notifyCharacteristic = nil
+        if !pendingWrites.isEmpty {
+            eventLog?("连接断开：清空 \(pendingWrites.count) 帧未发出的 TX 队列")
+            pendingWrites.removeAll()
+        }
         delegate?.transport(self, didChangeState: .disconnected)
     }
 
@@ -166,7 +174,30 @@ final class CoreBluetoothTransport: NSObject {
             let hex = bytes.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
             eventLog?("TX \(bytes.count)B type=\(writeType == .withoutResponse ? "withoutResponse" : "withResponse") canSend=\(p.canSendWriteWithoutResponse) [\(hex)]")
         }
+        // v1.1.6：canSend=false 时 writeWithoutResponse 会被静默丢弃（实车 b40 探测 4 帧全丢）。
+        // 入队等 peripheralIsReady 回调补发，队列满则丢弃最旧帧并告警。
+        if writeType == .withoutResponse && !p.canSendWriteWithoutResponse {
+            if pendingWrites.count >= Self.maxPendingWrites {
+                pendingWrites.removeFirst()
+                eventLog?("TX 队列已满，丢弃最旧帧（canSend=false 持续）")
+            }
+            pendingWrites.append(bytes)
+            eventLog?("TX \(bytes.count)B 入队等待（canSend=false），当前队列 \(pendingWrites.count) 帧")
+            return
+        }
         p.writeValue(Data(bytes), for: characteristic, type: writeType)
+    }
+
+    /// 系统通知可再次 writeWithoutResponse 时补发排队帧。
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard !pendingWrites.isEmpty else { return }
+        guard let characteristic = writeCharacteristic, peripheral === self.peripheral else { return }
+        let queued = pendingWrites
+        pendingWrites.removeAll()
+        eventLog?("TX 就绪回调：补发 \(queued.count) 帧（canSend=true）")
+        for bytes in queued {
+            peripheral.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
+        }
     }
 
     private func startScan() {

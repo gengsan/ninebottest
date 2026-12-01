@@ -54,11 +54,19 @@ final class V3ReadOnlySession {
             return
         }
         // 握手超时看门狗（TimingConfig.standard 实证 authTimeout=5.0）
+        // v1.1.6 修复死锁：零应答时原先只能等帧才能试解候选，而车机正因首帧 key 不对才沉默。
+        // 现在超时后主动逐个候选重发 0x6005，不再依赖"先收到帧"这个前提。
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard let self, self.state != .ready, self.state != .idle else { return }
-            self.eventLog?("握手 5 秒无应答（状态 \(self.state.rawValue)，已收到 \(self.framesSeen) 帧）：车机未回应 0x6005。请把诊断页的 RX/帧 hex 日志发回来校准")
+            if self.framesSeen == 0 {
+                self.eventLog?("握手 5 秒零应答（状态 \(self.state.rawValue)）：无帧可试解，启动候选轮转重发 0x6005")
+                await self.rotateAuthCandidates()
+            } else {
+                self.eventLog?("握手 5 秒无应答（状态 \(self.state.rawValue)，已收到 \(self.framesSeen) 帧）：请把诊断页的 RX/帧 hex 日志发回来校准")
+            }
         }
+        eventLog?("本次握手凭证指纹：\(credentials.fingerprint)")
         state = .initSent
         // 1) INIT 探测帧（实车证据；非 IPA 实证）——board 0x01 / cmd 0x5B
         send([0x5A, 0xA5, 0x04, 0x00, profile.bleBoard, 0x5B, 0x00, 0x00, 0x00, 0x00])
@@ -137,6 +145,39 @@ final class V3ReadOnlySession {
         }
         // ready 状态下直接解常规轮询应答
         return decode(plain)
+    }
+
+    /// 零应答时主动轮转全部 SHA1 候选，逐个重发 0x6005。
+    /// 车机一旦应答（握手推进 / 收到加密帧），probeCandidate 会锁定正确候选；
+    /// 若某候选重发后车机回帧，handle() 的 MIC 试解链会接管并停止轮转。
+    private func rotateAuthCandidates() async {
+        guard let cipher else { return }
+        // 原始 key（自动发现命中 MD5 默认密钥）不走 SHA1 派生，无需轮转。
+        if credentials?.rawAESKeyHex != nil {
+            eventLog?("使用已验证的原始 AES key，跳过候选轮转")
+            return
+        }
+        let total = cipher.candidateCount
+        guard total > 1 else { return }
+        // 从当前候选的下一个开始，把全部候选都试一遍（含当前，最后兜底）。
+        let start = cipher.activeCandidateIndex
+        for step in 1..<total {
+            guard state == .authing, framesSeen == 0 else {
+                eventLog?("候选轮转中止：车机已开始应答（已收 \(framesSeen) 帧 / 状态 \(state.rawValue)）")
+                return
+            }
+            let idx = (start + step) % total
+            guard let frame = cipher.reauthFrame(usingCandidate: idx,
+                                                 board: profile.bleBoard,
+                                                 register: 0x60, readLength: 0x05) else { continue }
+            eventLog?("候选轮转 \(step)/\(total-1)：用 [\(cipher.candidateId(at: idx))] 重发 0x6005（counter=\(frame.counter)）")
+            send(frame.wire)
+            // 给车机约 1.2 秒应答窗口；收帧后 handle() 会推进状态并让本循环下一轮停下。
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+        }
+        if state == .authing, framesSeen == 0 {
+            eventLog?("全部 \(total) 个 SHA1 候选重发 0x6005 均零应答：key 派生拼接顺序不是唯一瓶颈，需核对 0x6005 帧布局 / counter 起点 / SN 取值，或确认仪表已点亮")
+        }
     }
 
     /// 构建下一次寄存器读请求，交给传输层发送。

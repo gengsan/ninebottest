@@ -235,7 +235,8 @@ final class DashboardController: ObservableObject {
 
     func saveCredentials(_ credentials: NinebotBLECredentials) {
         KeychainCredentialStore.save(credentials)
-        log("凭证已安全存储（Keychain）")
+        // v1.1.6：打脱敏指纹，便于确认填错/填漏（只含长度+哈希，不泄明文）
+        log("凭证已安全存储（Keychain）[\(credentials.fingerprint)]")
     }
 
     // MARK: - 凭证自动发现（v1.1.5）

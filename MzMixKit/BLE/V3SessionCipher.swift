@@ -255,6 +255,17 @@ final class V3SessionCipher {
         return true
     }
 
+    /// 零应答轮转：用指定候选 key 重建 0x6005 认证帧，counter 重置为 0（加密后为 1），
+    /// 等价于一次全新的握手尝试——车机若拒绝了首帧，其期望 counter 大概率仍停在 1。
+    /// 切换 aesKey 到该候选，便于车机一旦应答，handle() 直接用当前 key 试解命中。
+    func reauthFrame(usingCandidate index: Int, board: UInt8,
+                     register: UInt8, readLength: UInt8) -> (wire: [UInt8], counter: UInt16)? {
+        guard candidateKeys.indices.contains(index) else { return nil }
+        lockCandidate(index)
+        counter = 0
+        return encryptRead(board: board, register: register, readLength: readLength)
+    }
+
     var candidateLabel: String {
         candidateLabels.indices.contains(activeCandidateIndex)
             ? candidateLabels[activeCandidateIndex]
