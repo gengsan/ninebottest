@@ -16,12 +16,12 @@
         {
           "version": "1.1.6",
           "build": 41,
-          "date": "2026-12-01T09:30:11Z",
+          "date": "2026-12-01T09:43:46Z",
           "size": 489111,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "凭证自动发现（连上自动试算并保存 SN/appEnc，下次复用）；握手零应答时 A~E 候选轮转重发；修复写入队列 canSend=false 静默丢包；凭证指纹日志。",
           "minOSVersion": "16.0",
-          "sha256": "b7889c5d7bcc326fe23188327cfb3eb22b84594322594304d9c4580affc22257"
+          "sha256": "733cb15956fe6be2cf2561082f950197bedfab23cf8d2774525c84cec517f88a"
         }
       ]
     }
