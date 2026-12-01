@@ -96,18 +96,9 @@ jobs:
           shasum -a 256 build/MzMixKit-unsigned.ipa
           ls -lh build/MzMixKit-unsigned.ipa
 
-      # 双通道发布：Release 附件（永久、按版本存档）+ dist/ 目录（仓库内直链）
-      - name: Create GitHub Release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ env.APP_VERSION }}-b${{ github.run_number }}
-        run: |
-          set -euo pipefail
-          NOTES="MzMixKit ${APP_VERSION} build ${GITHUB_RUN_NUMBER}。未签名 IPA，请用全能签/牛蛙助手等签名后安装。"
-          gh release create "$TAG" --title "MzMixKit $TAG" --notes "$NOTES" \
-            build/MzMixKit-unsigned.ipa \
-          || gh release upload "$TAG" build/MzMixKit-unsigned.ipa --clobber
+      # 2026-12-01：按用户要求停止创建 GitHub Release（历史 Release 已全部删除）。
+      # 发布改走 dist/ 仓库直链 + jsDelivr CDN + apps.json 源，App 内自检更新不受影响。
+      # 构建产物仍以 Actions artifact 保留 90 天，便于临时取包。
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
@@ -143,12 +134,12 @@ jobs:
           ver["size"] = int(size)
           ver["date"] = date_iso
           ver["sha256"] = sha
-          # 下载直链指向 Release 附件（经 ghfast 代理，国内可达）：
-          # 永久保存、URL 带版本号天然防缓存错版；dist/ 仓库副本保留作为 fallback。
-          tag = f"v{ver['version']}-b{build}"
+          # 下载直链指向 dist/ 仓库副本，经 jsDelivr CDN 加速（国内可达）。
+          # 不再依赖 GitHub Release（已按用户要求停用并清空历史 Release）。
+          # URL 带版本号查询参数天然防缓存错版；下方 Purge 步骤主动清 CDN 缓存。
           ver["downloadURL"] = (
-              "https://ghfast.top/https://github.com/gengsan/ninebottest/releases/download/"
-              + tag + "/MzMixKit-unsigned.ipa"
+              "https://cdn.jsdelivr.net/gh/gengsan/ninebottest@main/dist/MzMixKit-unsigned.ipa"
+              + f"?v={ver['version']}-b{build}"
           )
           with open(p, "w", encoding="utf-8") as f:
               json.dump(src, f, ensure_ascii=False, indent=2)
