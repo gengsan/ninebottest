@@ -338,7 +338,10 @@ final class LegacyPairingSession {
             log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
             phase = .registering
             registerTicks = 0
-            // v1.2.0：不在此立即发帧——交给 1s 后的 tick 统一节奏，避免 INIT 应答与首帧注册挤在同一瞬间打满缓冲。
+            // v1.2.1：传输层已改 0.15s 节流队列（不再瞬时连发打满缓冲），恢复请求-应答节奏：
+            // INIT 应答一到立即发首帧 5C，给用户留出按键窗口，后续 tick 再每秒重发。
+            registrationSend5D = false
+            sendRegistrationRound()
             scheduleTick()
 
         case (0x5C, 1):
@@ -434,7 +437,9 @@ final class LegacyPairingSession {
 
     private func send(_ bytes: [UInt8]) {
         let wire = crypto.encrypt(bytes)
-        log("配对 TX：cmd=\(String(format: "%02X", bytes[5])) idx=\(bytes[6]) \(wire.count)B \(Self.hex(wire.prefix(8)))…")
+        // v1.2.1：带 it 与完整 wire 尾巴——下轮若车机仍不应答，可据此核对 counter 链是否对齐。
+        let tail = wire.suffix(6).map { String(format: "%02X", $0) }.joined()
+        log("配对 TX：cmd=\(String(format: "%02X", bytes[5])) idx=\(bytes[6]) it=\(crypto.it) \(wire.count)B \(Self.hex(wire.prefix(8)))…尾[\(tail)]")
         onSendFrame?(wire)
     }
 

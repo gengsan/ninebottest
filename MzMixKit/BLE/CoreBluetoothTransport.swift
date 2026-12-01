@@ -45,13 +45,15 @@ final class CoreBluetoothTransport: NSObject {
     /// TX 写入诊断开关：仅凭证探测期开启，避免常规轮询每 0.1s 刷屏。
     var txDiagnostics = false
     /// v1.1.6：canSendWriteWithoutResponse=false 时 iOS 会静默丢弃 writeWithoutResponse。
-    /// 未发出的帧先入队，等 peripheralIsReady(toSendWriteWithoutResponse:) 回调再补发。
+    /// 未发出的帧先入队，等定时节流逐帧补发。
     private var pendingWrites: [[UInt8]] = []
     private static let maxPendingWrites = 32
-    /// v1.2.0：定时兜底 flush。iOS 的 peripheralIsReady 回调在写队列打满后可能不再触发
-    /// （实车 b44：canSend 从某刻起持续 false、回调再也不来、队列涨到 32 溢出）。
-    /// 每 0.3s 主动检查一次 canSend，恢复 true 时立即补发，避免永久卡死。
+    /// v1.2.1：彻底放弃 canSend 门槛。实车 b44/b45 证明该标志会在数帧后永久 false，
+    /// 且底层 peripheralIsReady 回调不再触发；v1.2.0 的「检查 canSend 才发」兜底因此形同虚设。
+    /// 新模型：所有 withoutResponse 帧一律入队，定时器每 0.15s 固定发一帧，靠自身节流
+    /// 给 iOS 写缓冲排空时间，不再依赖任何系统回调或 canSend 状态。
     private var flushTimer: Timer?
+    private static let flushInterval: TimeInterval = 0.15
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
     /// 持久化到 UserDefaults：跨启动可用「重连上次设备」。
@@ -173,8 +175,8 @@ final class CoreBluetoothTransport: NSObject {
     /// v1.2.0：定时兜底 flush 的生命周期。GATT ready 后启动，断开/失败时停止。
     private func startFlushTimer() {
         flushTimer?.invalidate()
-        flushTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-            self?.flushPendingWrites()
+        flushTimer = Timer.scheduledTimer(withTimeInterval: Self.flushInterval, repeats: true) { [weak self] _ in
+            self?.flushPendingWrites(tag: "节流")
         }
     }
 
@@ -197,15 +199,16 @@ final class CoreBluetoothTransport: NSObject {
             let hex = bytes.prefix(16).map { String(format: "%02X", $0) }.joined(separator: " ")
             eventLog?("TX \(bytes.count)B type=\(writeType == .withoutResponse ? "withoutResponse" : "withResponse") canSend=\(p.canSendWriteWithoutResponse) [\(hex)]")
         }
-        // v1.1.6：canSend=false 时 writeWithoutResponse 会被静默丢弃（实车 b40 探测 4 帧全丢）。
-        // 入队等 peripheralIsReady 回调补发，队列满则丢弃最旧帧并告警。
-        if writeType == .withoutResponse && !p.canSendWriteWithoutResponse {
+        // v1.2.1：完全绕开 canSend。所有 withoutResponse 帧一律入队，由 0.15s 节流定时器
+        // 逐帧写出——既避免瞬时连发打满 iOS 写缓冲，又不依赖持续 false 的 canSend 和不来的就绪回调。
+        // withResponse 特征不受此限制（本身有 didWriteValueFor 确认，不会丢帧）。
+        if writeType == .withoutResponse {
             if pendingWrites.count >= Self.maxPendingWrites {
                 pendingWrites.removeFirst()
-                eventLog?("TX 队列已满，丢弃最旧帧（canSend=false 持续）")
+                eventLog?("TX 队列已满，丢弃最旧帧")
             }
             pendingWrites.append(bytes)
-            eventLog?("TX \(bytes.count)B 入队等待（canSend=false），当前队列 \(pendingWrites.count) 帧")
+            if txDiagnostics { eventLog?("TX \(bytes.count)B 入队（节流发送），当前队列 \(pendingWrites.count) 帧") }
             return
         }
         p.writeValue(Data(bytes), for: characteristic, type: writeType)
@@ -217,34 +220,23 @@ final class CoreBluetoothTransport: NSObject {
         flushPendingWrites(tag: "就绪回调")
     }
 
-    /// v1.2.0：逐帧补发。每写一帧都重新检查 canSend，iOS 缓冲再次打满时立即停手，
-    /// 剩余帧留在队列等下一次回调/定时兜底——避免旧实现「一次性全写又打满 → 回调再也不来」的死锁。
-    private func flushPendingWrites(tag: String = "定时兜底") {
+    /// v1.2.1：定时节流写出——每次 tick 只写一帧，彻底不查 canSend。
+    /// b44/b45 实证 canSend 会永久 false 且就绪回调不来，v1.2.0 的 `guard canSend else break`
+    /// 让兜底定时器每 0.3s 直接退出、队列永远排不空。本版靠 0.15s 固定节流给写缓冲排空时间，
+    /// 用「时间」而非「系统状态」决定何时发下一帧，从根上消除死锁。
+    private func flushPendingWrites(tag: String = "节流") {
         guard !pendingWrites.isEmpty else { return }
         guard let characteristic = writeCharacteristic, let p = peripheral else { return }
-        // 只补发 withoutResponse 帧（withResponse 从不入队）；withResponse 特征下走直接写。
         let props = characteristic.properties
         let writeType: CBCharacteristicWriteType = props.contains(.writeWithoutResponse)
             ? .withoutResponse : .withResponse
-        if writeType == .withResponse {
-            let queued = pendingWrites
-            pendingWrites.removeAll()
-            for bytes in queued { p.writeValue(Data(bytes), for: characteristic, type: .withResponse) }
-            return
-        }
-        var sent = 0
-        while !pendingWrites.isEmpty {
-            guard p.canSendWriteWithoutResponse else { break }
-            let bytes = pendingWrites.removeFirst()
-            p.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
-            sent += 1
-        }
-        if sent > 0 {
-            if txDiagnostics {
-                eventLog?("TX \(tag)：补发 \(sent) 帧，队列剩 \(pendingWrites.count) 帧（canSend=\(p.canSendWriteWithoutResponse)）")
-            } else if !pendingWrites.isEmpty {
-                eventLog?("TX \(tag)：补发 \(sent) 帧，队列仍积压 \(pendingWrites.count) 帧")
-            }
+        // withResponse 帧从不入队（send 里直接写）；这里每次只写一帧 withoutResponse。
+        let bytes = pendingWrites.removeFirst()
+        p.writeValue(Data(bytes), for: characteristic, type: writeType)
+        if txDiagnostics {
+            eventLog?("TX \(tag)：写出 1 帧，队列剩 \(pendingWrites.count) 帧（canSend=\(p.canSendWriteWithoutResponse)，已忽略该状态）")
+        } else if pendingWrites.count > 4 {
+            eventLog?("TX \(tag)：队列仍积压 \(pendingWrites.count) 帧")
         }
     }
 
