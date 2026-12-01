@@ -16,12 +16,12 @@
         {
           "version": "1.2.3",
           "build": 48,
-          "date": "2026-12-01T23:15:37Z",
-          "size": 1257202,
+          "date": "2026-12-01T23:51:43Z",
+          "size": 1257209,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复老协议流加密 keystream 错位：车机回的 5D 01 曾被误解成乱码，导致「已按电源键且配对成功」仍超时。现按参考实现先递增 counter 再做 AES，配对应答可正确识别并直接保存凭证。保留 v1.2.2 的按键提醒与霓虹图标。",
           "minOSVersion": "16.0",
-          "sha256": "49084aef3a8d46613c79ec99924281b7b2f388b73feca8d39681795889432f1c"
+          "sha256": "8e04a0c287374e54a87d4ea9223d9cbb60224772f86baeeb035f17d3ac48afee"
         }
       ]
     }
