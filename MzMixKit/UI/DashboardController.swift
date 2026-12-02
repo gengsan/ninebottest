@@ -190,6 +190,12 @@ final class DashboardController: ObservableObject {
     private var k2ProbeDeadline = Date.distantPast
     /// b60：counter 步数按连接重置（车机每次连接都从 it=3 起算）。
     private var k2ProbeCounterStep = 0
+    /// b61：每个连接只发 1 帧，发后进入 20s 长等待窗（覆盖官方慢响应）。
+    /// true=本连接已发过探针帧，等待 ACK 或 20s 超时；false=可发下一帧。
+    private var k2ProbeAwaiting = false
+    /// b61：自动重连重试计数（连续崩溃后车机可能暂时不可连接，需退避重试）。
+    private var k2ProbeReconnectAttempts = 0
+    private static let k2ProbeMaxReconnectAttempts = 6
 
     /// 遥测就绪后进入（或继续）变体扫描阶段。跨重连保持进度（k2ProbeIndex 不随会话重建）。
     private func beginK2ProbePhase() {
@@ -201,21 +207,36 @@ final class DashboardController: ObservableObject {
         }
         k2ProbeDeadline = Date().addingTimeInterval(1)
         k2ProbeCounterStep = 0
-        log("变体扫描阶段开始/继续：剩余 \(Self.k2ProbeVariants.count - k2ProbeIndex) 项（k2 链，每项间隔 4s；断链自动重连续扫）")
+        k2ProbeAwaiting = false
+        k2ProbeReconnectAttempts = 0   // 连接成功即清零重试计数
+        log("变体扫描阶段开始/继续：剩余 \(Self.k2ProbeVariants.count - k2ProbeIndex) 项（b61 每连接仅发 1 帧，发后静默等 20s；无 ACK 或断链则自动重连发下一项）")
     }
 
-    /// v1.2.14/b59：k2 变体扫描由 controller tick 驱动（每项间隔 4s）。
+    /// b61：单帧长等待探针——每个连接只发 1 帧，随后静默 20s 观察是否有迟到 ACK。
+    /// b60 证明：第 1 帧 it=3 存活、第 2 帧必断链，且与 counter/内容/密钥无关。
+    /// 故不再在同一连接连发，避免第 2 帧触发断链；改由超时主动断链 → 重连 → 下一变体。
     private func k2ProbeTick(pairing: LegacyPairingSession) {
+        if k2ProbeAwaiting {
+            // 已发帧：本连接内不再发第二帧，等 20s 窗口结束。
+            guard Date() >= k2ProbeDeadline else { return }
+            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count) 静默 20s 无 ACK：主动断链，重连后发下一项")
+            // 保持 awaiting=true 并推远兜底 deadline：disconnect() 异步生效前，
+            // 防止下一轮 tick 抢跑重发同一帧（重连成功后 beginK2ProbePhase 会重置）。
+            k2ProbeDeadline = Date().addingTimeInterval(60)
+            transport.disconnect()   // 触发 didDisconnect → 自动重连流程
+            return
+        }
         guard Date() >= k2ProbeDeadline else { return }
         let v = Self.k2ProbeVariants[k2ProbeIndex]
         let forcedCounter = UInt32(3 + 2 * k2ProbeCounterStep)   // b60：官方请求 counter 3,5,7,…（+2）
         pairing.forceCounter(forcedCounter)
         k2ProbeCounterStep += 1
         k2ProbeIndex += 1
-        k2ProbeDeadline = Date().addingTimeInterval(4)
+        k2ProbeAwaiting = true
+        k2ProbeDeadline = Date().addingTimeInterval(20)
         if let request = pairing.buildRead(board: v.board, register: v.register, length: v.length) {
             transport.send(request)
-            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count)：板0x\(LegacyPairingSession.hexByte(v.board)) 寄0x\(LegacyPairingSession.hexByte(v.register)) len\(v.length) it=\(forcedCounter)（+2 奇数 counter；4s 后下一发，断链则自动重连续扫）")
+            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count)：板0x\(LegacyPairingSession.hexByte(v.board)) 寄0x\(LegacyPairingSession.hexByte(v.register)) len\(v.length) it=\(forcedCounter)（已发，静默 20s 等 ACK；期间不发任何帧）")
         }
     }
 
@@ -726,6 +747,12 @@ final class DashboardController: ObservableObject {
     /// 明文解码记录（探测期/写入验证期才打日志）。
     private func handlePlainText(_ board: UInt8, _ register: UInt8, _ data: [UInt8]) {
         lastPlainText[String(format: "%02X:%02X", board, register)] = (data, Date())
+        // b61：扫描期收到任意 READ_ACK → 该变体有效，立即锁定并终止扫描转入常规遥测。
+        if k2ProbeActive {
+            k2ProbeActive = false
+            k2ProbeAwaiting = false
+            log("变体探针命中 ACK！板0x\(LegacyPairingSession.hexByte(board)) 寄0x\(LegacyPairingSession.hexByte(register)) data=\(data.prefix(8).map { String(format: "%02X", $0) }.joined())——终止扫描，转入常规遥测轮询")
+        }
         guard Date() < plainLogUntil, data.count >= 2 else { return }
         let le = Int(data[0]) | (Int(data[1]) << 8)
         let be = (Int(data[0]) << 8) | Int(data[1])
@@ -865,16 +892,26 @@ extension DashboardController: BLETransportDelegate {
             pairing = nil
             awaitingCredentialDiscovery = false
             snapshot.bleConnected = false
-            // b59：变体扫描期间断链（大概率车机对上一个探针崩溃）→ 2s 后自动重连续扫。
-            if k2ProbeActive, k2ProbeIndex < Self.k2ProbeVariants.count, state == .disconnected {
-                log("变体扫描中断（疑似车机对上一探针崩溃断链），2s 后自动重连继续第 \(k2ProbeIndex + 1) 项")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                    guard let self, self.k2ProbeActive,
-                          self.k2ProbeIndex < Self.k2ProbeVariants.count else { return }
-                    if self.transport.reconnectToRemembered() {
-                        self.log("自动重连中…（连上后会自动重跑握手并继续变体扫描）")
-                    } else {
-                        self.log("自动重连失败：没有已记住的车机标识，请手动重新连接")
+            // b61：变体扫描期间断链 → 退避后自动重连续扫。
+            // 车机连续对探针崩溃后可能暂时不可连接（b60 曾停摆 16 分钟），故加次数上限 + 退避。
+            if k2ProbeActive, k2ProbeIndex < Self.k2ProbeVariants.count,
+               (state == .disconnected || state == .failed) {
+                k2ProbeReconnectAttempts += 1
+                if k2ProbeReconnectAttempts > Self.k2ProbeMaxReconnectAttempts {
+                    k2ProbeActive = false
+                    log("自动重连连续失败 \(Self.k2ProbeMaxReconnectAttempts) 次，停止变体扫描（可手动重连再试）")
+                } else {
+                    let delay = min(2 * k2ProbeReconnectAttempts, 10)   // 2/4/6/8/10/10s 退避
+                    log("变体扫描中断（\(state == .failed ? "重连失败" : "车机断链")），\(delay)s 后自动重连继续第 \(k2ProbeIndex + 1) 项（第 \(k2ProbeReconnectAttempts)/\(Self.k2ProbeMaxReconnectAttempts) 次重试）")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Double(delay)) { [weak self] in
+                        guard let self, self.k2ProbeActive,
+                              self.k2ProbeIndex < Self.k2ProbeVariants.count else { return }
+                        if self.transport.reconnectToRemembered() {
+                            self.log("自动重连中…（连上后会自动重跑握手并继续变体扫描）")
+                        } else {
+                            self.log("自动重连失败：没有已记住的车机标识，请手动重新连接")
+                            self.k2ProbeActive = false
+                        }
                     }
                 }
             }

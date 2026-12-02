@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.2.16",
+          "build": 61,
+          "date": "2026-12-03T07:15:00Z",
+          "size": 1279362,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "单帧长等待探针 + 重连重试兜底：b60 证伪 counter 假设——第1帧 it=3 存活第2帧必断链（+1/+2 都一样），断链与 counter/内容/密钥全无关。b61 每个连接只发1帧探针后静默等20s（覆盖官方慢响应窗口），有 ACK 即打通，超时主动断链重连发下一项，避开第2帧断链陷阱；收到任意 READ_ACK 立即锁定终止扫描；自动重连加6次退避重试(2/4/6/8/10s)，修复 b60 连续崩溃后停摆16分钟问题。",
+          "minOSVersion": "16.0",
+          "sha256": "bc09818c7a4ccdb8330d83bb322b87a6cb86feaf3d7d386c47e4fde624ef5ed0"
+        },
+        {
           "version": "1.2.15",
           "build": 60,
           "date": "2026-12-02T16:29:33Z",
