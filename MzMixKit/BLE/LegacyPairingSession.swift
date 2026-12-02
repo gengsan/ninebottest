@@ -34,6 +34,15 @@ struct LegacyPacket {
     func packed() -> [UInt8] {
         [0x5A, 0xA5, UInt8(data.count), source, target, command, index] + data
     }
+
+    /// v1.2.7：判断解出的包是否是「合法老协议包」，用于 k1/k2 双试判据。
+    /// 解密失败时 magic 头 5AA5 仍是明文会保留，但 cmd/src/dst 会随机化；用已知命令/设备白名单识破乱码。
+    static func isPlausible(_ packet: LegacyPacket?) -> Bool {
+        guard let p = packet else { return false }
+        let knownCommands: Set<UInt8> = [0x01, 0x02, 0x03, 0x04, 0x05, 0x5B, 0x5C, 0x5D]
+        let knownDevices: Set<UInt8> = [0x04, 0x20, 0x21, 0x22, 0x3D, 0x3E]
+        return knownCommands.contains(p.command) && knownDevices.contains(p.source) && knownDevices.contains(p.target)
+    }
 }
 
 /// NinebotCrypto 加密原语（SHA1 三段密钥演进 + AES-128-ECB 流 + CRC）。
@@ -48,6 +57,8 @@ final class LegacyNbCrypto {
     private var bleData: [UInt8]? = nil
     private var appData: [UInt8]? = nil
     private var sha1Key: [UInt8] = []
+    /// v1.2.7：当前是否已切到 k2=sha1(appKey,ble)。车机重连落表后会走这条链，仅供诊断日志。
+    private(set) var usingAppKeyChain = false
     /// 双向 counter：发送时 ++，接收时从应答末 2B 覆盖。
     var it: UInt32 = 0
     /// 最近一次 decrypt 的明文（含 3B 头），供配对层诊断"解出来但非 5AA5 包"。
@@ -60,12 +71,30 @@ final class LegacyNbCrypto {
 
     func setBleData(_ ble: [UInt8]) {
         bleData = ble
+        // v1.2.7：INIT 拿到新 bleKey 后密钥链回到 k1=sha1(name,ble)，
+        // 若车机已落表需要 k2，由 feed 的确认帧双试命中后再 setAppData 切过去。
+        appData = nil
+        usingAppKeyChain = false
         sha1Key = Self.sha1Key(name, ble)
     }
 
     func setAppData(_ app: [UInt8]) {
         appData = app
+        usingAppKeyChain = true
         if let ble = bleData { sha1Key = Self.sha1Key(app, ble) }
+    }
+
+    /// v1.2.7：用「另一把」k2 临时密钥解同一帧，不改变对象当前 sha1Key/it/密钥链状态。
+    /// 用于确认帧 k1/k2 双试：先用当前 k1 解，若非合法包再用 k2 试解。
+    /// aesData 只依赖 counter + ble 前 8B（与 key 无关），故两把密钥共用同一 aesData。
+    func decryptWithKey(_ wire: [UInt8], app: [UInt8]) -> [UInt8]? {
+        guard let ble = bleData, wire.count >= 9 else { return nil }
+        let savedIt = it
+        it = (UInt32(wire[wire.count - 2]) << 8) | UInt32(wire[wire.count - 1])
+        let aes = genAesData()
+        it = savedIt
+        let key = Self.sha1Key(app, ble)
+        return Self.decryptWire(wire, key: key, aesData: aes)
     }
 
     private func genAesData() -> [UInt8] {
@@ -112,21 +141,23 @@ final class LegacyNbCrypto {
     /// 解密线上帧，返回明文包；同时更新 it。
     func decrypt(_ wire: [UInt8]) -> [UInt8]? {
         guard wire.count >= 9 else { return nil }
+        let counter = (UInt32(wire[wire.count - 2]) << 8) | UInt32(wire[wire.count - 1])
+        it = counter
+        let plain = Self.decryptWire(wire, key: sha1Key, aesData: bleData == nil ? nil : genAesData())
+        lastDecrypted = plain ?? []
+        return plain
+    }
+
+    /// 静态解密原语：给定密钥与 aesData 解一帧，返回含 3B 头的明文；不触碰实例状态。
+    /// aesData=nil 表示 INIT 首帧（counter=0）走 FW_DATA 流。
+    private static func decryptWire(_ wire: [UInt8], key: [UInt8], aesData: [UInt8]?) -> [UInt8]? {
+        guard wire.count >= 9 else { return nil }
         let head = Array(wire.prefix(3))
         let payloadLen = wire.count - 9
         let payload = Array(wire[3..<(3 + payloadLen)])
         let counter = (UInt32(wire[wire.count - 2]) << 8) | UInt32(wire[wire.count - 1])
-        it = counter
-
-        let dec: [UInt8]
-        if counter == 0 || bleData == nil {
-            dec = Self.cryptoNext(payload, key: sha1Key, aesData: nil)
-        } else {
-            var aes = genAesData()
-            dec = Self.cryptoNext(payload, key: sha1Key, aesData: aes)
-        }
-        lastDecrypted = head + dec
-        return lastDecrypted
+        let dec = Self.cryptoNext(payload, key: key, aesData: counter == 0 ? nil : aesData)
+        return head + dec
     }
 
     // MARK: 原语
@@ -373,7 +404,25 @@ final class LegacyPairingSession {
             rxBuffer.removeFirst(need)
             // 无论解密成功与否，都记完整 wire（历史上只打 8B 导致无法复盘）
             log("配对 RX wire \(wire.count)B: \(Self.hex(wire))")
-            guard let plain = crypto.decrypt(wire), let packet = LegacyPacket.parse(plain) else {
+            var plain = crypto.decrypt(wire)
+            var packet = plain.flatMap { LegacyPacket.parse($0) }
+
+            // v1.2.7：确认帧 k1/k2 双试。
+            // 车机落表后重连会在 PING 01 后切 k2=sha1(appKey,ble)，随后的 5D01/ACK 用 k2 加密；
+            // 若仍用 k1 解，magic 头（明文）仍是 5AA5，但 payload 解成乱码（如 src=4A dst=DF cmd=BA）。
+            // 判据：k1 解出的包 cmd/src/dst 不属于已知合法值时，用已存 appKey 以 k2 试解；
+            // 命中合法包则全局 setAppData 切到 k2，后续 READ/ACK 全部走 k2。
+            if !Self.isPlausible(packet), !appKey.isEmpty, !bleKey.isEmpty, !crypto.usingAppKeyChain {
+                if let p2 = crypto.decryptWithKey(wire, app: appKey), let packet2 = LegacyPacket.parse(p2),
+                   Self.isPlausible(packet2) {
+                    plain = p2
+                    packet = packet2
+                    crypto.setAppData(appKey)
+                    log("k1 解出乱码，k2 试解命中：车机已切 sha1(appKey,ble) 密钥链，全局切换到 k2")
+                }
+            }
+
+            guard let plain, let packet else {
                 let plainGuess = crypto.lastDecrypted
                 log("配对 RX 解密后非 5AA5 包：plain=\(plainGuess.isEmpty ? "(空)" : Self.hex(plainGuess))")
                 continue

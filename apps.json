@@ -14,14 +14,14 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.2.6",
-          "build": 51,
-          "date": "2026-12-02T09:52:02Z",
-          "size": 1270314,
+          "version": "1.2.7",
+          "build": 52,
+          "date": "2026-12-02T10:20:00Z",
+          "size": 0,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "修复重连后界面无数据：重连原跳过 5C/5D 握手，counter 恒为 0 导致所有遥测 READ 被车机忽略。现改为重连也走完整握手同步 counter（已配对时无需按键），遥测数据正常刷新。若 appKey 失效会明确提示按键。",
+          "localizedDescription": "修复重连后即使握手成功仍无遥测数据：车机落表后会改用 k2=sha1(appKey,ble) 加密确认帧，旧版只用 k1 解出乱码导致握手超时。新版对确认帧做 k1/k2 双试自动切换密钥链，重连稳定性大幅提升。",
           "minOSVersion": "16.0",
-          "sha256": "0974deb1a7180a52d9c2df111f5f8a0015701f2b55b99c42a256cdcacf06a2b9"
+          "sha256": ""
         }
       ]
     }
