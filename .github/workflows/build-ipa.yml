@@ -85,11 +85,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            build 2>&1 | tee /tmp/build.log
+            build 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:" /tmp/build.log | head -60 > CI_ERROR.txt || true
-            echo "build failed rc=$rc, errors written to CI_ERROR.txt"
+            echo "build failed rc=$rc"
             exit "$rc"
           fi
 
@@ -98,11 +97,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -f CI_ERROR.txt ]; then
-            git add -f CI_ERROR.txt
-            git commit -m "ci: publish compile errors [skip ci]" || true
-            git push origin HEAD:main || true
-          fi
+          {
+            echo "CI compile errors:"
+            grep -E "error:" build.log 2>/dev/null | head -20
+            echo "--- tail ---"
+            tail -20 build.log 2>/dev/null
+          } > /tmp/ermsg.txt || true
+          MSG=$(python3 -c "print(open('/tmp/ermsg.txt').read().replace(chr(10),' | ')[:1500])")
+          git commit --allow-empty -m "CIERR $MSG [skip ci]" || true
+          git push origin HEAD:main || true
 
       - name: Pack IPA
         run: |
