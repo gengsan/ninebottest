@@ -330,16 +330,19 @@ final class LegacyPairingSession {
     /// v1.2.9/b54：目标板扫描。b53 证明 READ 帧（加密/CRC/counter/寄存器号）与参考逐字节一致，
     /// 但 0x04 仍零应答 → 问题在寻址语义。一次实车把 source∈{3E,3D} × target∈{04,20,21,22}
     /// 共 8 组合连续发完，收到 cmd=04 ACK 即从包内 src/dst 反推命中组合并锁定。
-    /// b57：扫描队列，元素 = (source, target, useK2)。由 nextScanFrame() 按
-    /// 心跳节奏逐帧取出，useK2=false 表示用 k1=sha1(name,ble) 链加密。
-    private var scanQueue: [(source: UInt8, target: UInt8, useK2: Bool)] = []
+    /// b58：分阶段归因探针（替代 b56/b57 的批量扫描）。
+    /// b57 实锤：① 扫描期间 GATT 超时断链（车机侧 radio 级 supervision timeout）；
+    /// ② 5D01 由 k1 直接解开（无双试命中日志）→ 免按键重连模式下车机应答用 k1，
+    /// 而 b56/b57 切 k2 后发 k2 READ 与断链强相关。为归因到「具体哪一帧杀死了链路」，
+    /// 改为：静默 10s（对照，不发帧）→ 单帧 k1 READ 等 5s → 单帧 k2 READ 等 5s → 常规轮询。
+    /// 哪个阶段完成后链路断（日志停在哪个 Stage），凶手就是哪个变量。
+    private var probeStage = 0
+    private var probeStageStart: Date?
     private var scanSentCount = 0
     private var scanActive = false
-    /// 扫描是否进行中（controller tick 据此暂停常规轮询，避免与扫描帧交错）。
+    /// 探针是否进行中（controller tick 据此暂停常规轮询，避免与探针帧交错）。
     var isTargetScanning: Bool { scanActive && phase == .telemetry }
     private let scanRegister: UInt8 = 0x65
-    private let scanSources: [UInt8] = [0x3E, 0x3D]
-    private let scanTargets: [UInt8] = [0x04, 0x20, 0x21, 0x22]
     private var crypto = LegacyNbCrypto()
     private var rxBuffer: [UInt8] = []
     private var appKey: [UInt8] = []
@@ -550,7 +553,7 @@ final class LegacyPairingSession {
             // 故从包内可直接反推命中组合，锁定后停止扫描。
             if scanActive {
                 scanActive = false
-                scanQueue = []
+                probeStage = 3
                 let hitSource = packet.target   // 我们发帧用的 source
                 let hitBoard = packet.source    // 应答板
                 pairedSource = hitSource
@@ -670,54 +673,70 @@ final class LegacyPairingSession {
         log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
-    /// v1.2.12/b57：启动目标板扫描。不再一次性入队 16 帧突发（b56 实车日志显示扫描帧
-    /// 发完后车机静默/疑似断链，突发速率可能触发车机保护），改为扫描队列 + nextScanFrame()
-    /// 由心跳节奏（0.85s/帧）逐帧发送，对齐官方 App 实测的读请求节奏（~3 帧/秒）。
-    /// 队列 = 8 组寻址（source∈{3E,3D} × target∈{04,20,21,22}）× k2/k1 两链 = 16 帧。
+    /// v1.2.13/b58：分阶段链路归因探针，替代 b56/b57 的批量扫描。
+    /// Stage0：静默 10s（不发任何帧）——对照实验，若链路自然死亡则断链与 READ 无关（弱信号/车机休眠）。
+    /// Stage1：发单帧 k1 READ（3E→04 寄0x65），静默 5s——若链路死，凶手是 k1 帧本身。
+    /// Stage2：发单帧 k2 READ（3E→04 寄0x65），静默 5s——若链路死，凶手是 k2 帧（b57 实锤嫌疑）。
+    /// Stage3：探针结束，恢复常规轮询（保持当前链；ACK 命中路径见 feed 的 READ_ACK 分支）。
     func startTargetScan() {
         guard phase == .telemetry else { return }
-        scanQueue = []
-        for s in scanSources {
-            for t in scanTargets {
-                scanQueue.append((s, t, true))   // 先当前链（5D01 后应为 k2）
-                scanQueue.append((s, t, false))  // 再另一链（k1）
-            }
-        }
-        scanSentCount = 0
         scanActive = true
-        log("目标板扫描启动（b57 单帧节奏）：寄0x\(Self.hexByte(scanRegister)) × \(scanSources.count * scanTargets.count) 组合 × k2/k1 两链 = \(scanQueue.count) 帧，每帧间隔随心跳节奏，任一 ACK 命中即锁定")
-        // 兜底：30s 无任何 ACK 则自动结束扫描，恢复常规轮询（b56 的 12s 从未触发过，
-        // 因为扫描帧发完后车机疑似断链导致会话销毁；b57 加断链日志后可确诊）。
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
-            guard let self, self.scanActive else { return }
-            self.scanActive = false
-            self.scanQueue = []
-            self.log("目标板扫描 30s 无应答，恢复常规轮询（source/target/密钥链保持现状）")
-        }
+        probeStage = 0
+        probeStageStart = Date()
+        scanSentCount = 0
+        log("链路归因探针启动（b58）：Stage0 静默10s → Stage1 单帧 k1 READ 等5s → Stage2 单帧 k2 READ 等5s → 常规轮询。日志停在哪个 Stage，凶手就是哪个变量")
     }
 
-    /// b57：取出下一条扫描帧（由 controller 的心跳节奏 tick 驱动，约 0.85s 一帧）。
-    /// 返回 nil 表示扫描结束（队列空或未激活）。
+    /// b58：探针状态机推进（由 controller 的心跳节奏 tick 驱动，约 0.85s 一次）。
+    /// 返回待发送的帧（每阶段最多一帧），nil 表示本 tick 无事可做或探针已结束。
     func nextScanFrame() -> [UInt8]? {
         guard scanActive, phase == .telemetry else { return nil }
-        guard !scanQueue.isEmpty else {
+        guard let start = probeStageStart else {
             scanActive = false
             return nil
         }
-        let item = scanQueue.removeFirst()
-        scanSentCount += 1
-        let packet = LegacyPacket(source: item.source, target: item.target,
+        let elapsed = Date().timeIntervalSince(start)
+        switch probeStage {
+        case 0:
+            guard elapsed >= 10 else { return nil }
+            log("Stage0 静默10s：链路存活 ✓（断链与空闲无关，排除弱信号/车机休眠假说）→ Stage1：发单帧 k1 READ")
+            probeStage = 1
+            probeStageStart = Date()
+            return makeProbeFrame(useK2: false)
+        case 1:
+            guard elapsed >= 5 else { return nil }
+            log("Stage1 k1 READ 后 5s：链路存活 ✓（k1 帧不是凶手）→ Stage2：发单帧 k2 READ")
+            probeStage = 2
+            probeStageStart = Date()
+            return makeProbeFrame(useK2: true)
+        case 2:
+            guard elapsed >= 5 else { return nil }
+            scanActive = false
+            probeStage = 3
+            log("Stage2 k2 READ 后 5s：链路存活 ✓（k2 帧也不是凶手，b57 断链另有原因）→ 探针结束，恢复常规轮询")
+            return nil
+        default:
+            scanActive = false
+            return nil
+        }
+    }
+
+    /// b58：构造单帧探针 READ（3E→04 寄0x65），显式指定密钥链。
+    private func makeProbeFrame(useK2: Bool) -> [UInt8]? {
+        let packet = LegacyPacket(source: 0x3E, target: 0x04,
                                   command: 0x01, index: scanRegister,
                                   data: [2]).packed()
         var wire: [UInt8]
-        var chainLabel: String
-        if item.useK2 {
+        let chainLabel: String
+        if useK2 {
             if crypto.usingAppKeyChain {
                 wire = crypto.encrypt(packet); chainLabel = "k2 appKey"
             } else if let appKey = appKeyOptional, let w = crypto.encryptWithChain(packet, app: appKey) {
                 wire = w; chainLabel = "k2 appKey"
-            } else { return nil }
+            } else {
+                log("Stage2 跳过：appKey 为空，无法构造 k2 探针帧")
+                return nil
+            }
         } else {
             if !crypto.usingAppKeyChain {
                 wire = crypto.encrypt(packet); chainLabel = "k1 name"
@@ -725,7 +744,8 @@ final class LegacyPairingSession {
                 wire = w; chainLabel = "k1 name"
             } else { return nil }
         }
-        log("扫描 TX #\(scanSentCount)/16 [\(chainLabel)]：source=0x\(Self.hexByte(item.source)) → 目标0x\(Self.hexByte(item.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
+        scanSentCount += 1
+        log("探针 TX #\(scanSentCount) [\(chainLabel)]：source=0x3E → 目标0x04 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
         return wire
     }
 

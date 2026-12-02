@@ -53,6 +53,8 @@ final class CoreBluetoothTransport: NSObject {
     /// 新模型：所有 withoutResponse 帧一律入队，定时器每 0.15s 固定发一帧，靠自身节流
     /// 给 iOS 写缓冲排空时间，不再依赖任何系统回调或 canSend 状态。
     private var flushTimer: Timer?
+    /// b58：连接期间每 5s 采样一次 RSSI——弱信号（-87~-93）是否为断链主因的直接证据。
+    private var rssiTimer: Timer?
     private static let flushInterval: TimeInterval = 0.15
 
     /// 复用系统已连接设备（iOS 13+）。对齐 v1.3.4「免广播复用已连蓝牙」。
@@ -156,6 +158,7 @@ final class CoreBluetoothTransport: NSObject {
         fallbackScanTimer?.invalidate()
         fallbackScanTimer = nil
         stopFlushTimer()
+        stopRssiTimer()
         if let p = peripheral { central.cancelPeripheralConnection(p) }
         peripheral = nil
         writeCharacteristic = nil
@@ -183,6 +186,28 @@ final class CoreBluetoothTransport: NSObject {
     private func stopFlushTimer() {
         flushTimer?.invalidate()
         flushTimer = nil
+    }
+
+    /// b58：RSSI 周期采样定时器（GATT 就绪后启动，断开时停止）。
+    private func startRssiTimer() {
+        rssiTimer?.invalidate()
+        rssiTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, let p = self.peripheral else { return }
+            p.readRSSI()
+        }
+    }
+
+    private func stopRssiTimer() {
+        rssiTimer?.invalidate()
+        rssiTimer = nil
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        if let error {
+            eventLog?("RSSI 采样失败：\(error.localizedDescription)")
+        } else {
+            eventLog?("RSSI 采样：\(RSSI.intValue) dBm")
+        }
     }
 
     func send(_ bytes: [UInt8]) {
@@ -401,6 +426,7 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
             // v1.2.0：新连接特征就绪 → 清掉上一会话残留 TX + 启动定时兜底 flush
             clearPendingWrites(reason: "GATT 就绪")
             startFlushTimer()
+            startRssiTimer()
             delegate?.transport(self, didChangeState: .ready)
         }
     }

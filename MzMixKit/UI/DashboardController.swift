@@ -172,8 +172,8 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    /// v1.2.12/b57：启动目标板扫描。帧不再一次性入队（b56 突发 16 帧后车机静默/疑似断链），
-    /// 改由 tick 的心跳节奏经 pairing.nextScanFrame() 逐帧发送（约 0.85s 一帧，16 帧 ≈ 14s）。
+    /// v1.2.13/b58：启动链路归因探针。帧不再批量入队，改由 tick 的心跳节奏经
+    /// pairing.nextScanFrame() 推进分阶段状态机（静默10s → k1 READ → k2 READ）。
     private func startTargetScan() {
         guard let pairing, pairing.phase == .telemetry else { return }
         pairing.startTargetScan()
@@ -635,9 +635,8 @@ final class DashboardController: ObservableObject {
 
         // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
         if let pairing, pairing.phase == .telemetry {
-            // v1.2.9/b54：目标板扫描期间暂停常规轮询。b57：扫描帧改由本 tick 按心跳
-            // 节奏逐帧发送（nextScanFrame），不再 2.4s 突发——对齐官方 App 读请求节奏，
-            // 排除「突发速率触发车机保护断链」假设。
+            // v1.2.9/b54：目标板扫描期间暂停常规轮询。b58：本 tick 推进分阶段归因探针
+            // （nextScanFrame 状态机：静默对照 → k1 单帧 → k2 单帧），归因断链凶手。
             if pairing.isTargetScanning {
                 if let wire = pairing.nextScanFrame() {
                     transport.send(wire)

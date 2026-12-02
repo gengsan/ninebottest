@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.2.13",
+          "build": 58,
+          "date": "2026-12-02T15:20:00Z",
+          "size": 1279961,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "链路归因探针 + RSSI 采样：b57 实锤扫描期间车机侧 radio 级断链（connection timed out），且 5D01 由 k1 直接解开（免按键重连模式车机说 k1），k2 READ 嫌疑最大。b58 改为分阶段单帧探针：静默10s对照 → 单帧 k1 READ 等5s → 单帧 k2 READ 等5s，日志停在哪个阶段凶手就是哪个变量；连接期间每5秒采样 RSSI，量化弱信号影响。",
+          "minOSVersion": "16.0",
+          "sha256": "49bd2f7271f9cdd93b0ac7e087cb6861b9c006329f30d896706e07037d67dce8"
+        },
+        {
           "version": "1.2.12",
           "build": 57,
           "date": "2026-12-02T14:41:18Z",
