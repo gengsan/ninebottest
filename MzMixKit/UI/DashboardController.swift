@@ -295,12 +295,27 @@ final class DashboardController: ObservableObject {
         }
         p.onPhaseChange = { [weak self] phase in
             guard let self else { return }
-            if phase == .telemetry {
+            switch phase {
+            case .registering:
+                // v1.2.6：重连也要走 5C/5D 握手同步 counter。已配对时车机秒回、无需按键；
+                // 若 Keychain 的 appKey 已失效，车机不会应答——此时明确提示用户按一次电源键。
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "正在与车机重新同步…",
+                    detail: "已配对通常无需操作；若长时间无数据，请按一次车机电源键点亮仪表。",
+                    tone: .info)
+            case .failed:
+                self.pairingPrompt = PairingUserPrompt(
+                    title: "重连未完成",
+                    detail: "请按一次车机电源键后重试；若仍失败，到设置页重新自动配对。",
+                    tone: .error)
+            case .telemetry:
                 self.pairingPrompt = nil
                 self.connectionState = .ready
                 self.startPolling()
                 self.snapshot.bleConnected = true
                 self.log("老协议重连成功，开始遥测轮询")
+            default:
+                break
             }
         }
         p.onPlainText = { [weak self] board, register, data in

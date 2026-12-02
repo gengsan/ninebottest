@@ -402,25 +402,20 @@ final class LegacyPairingSession {
             let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
             log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
 
-            if reuseStoredKey {
-                // v1.2.4：车机已记住这把 appKey，INIT 拿到当次 bleKey 后直接沿用 k1 链读寄存器，
-                // 不再走 5C/5D 注册（无需按键）。首次配对 5D 01 实证用的也是 k1（sha1(name,bleKey)），
-                // 参考实现 transport.py 在 PAIR 01 路径同样不切 k2，故两条路径统一用 k1。
-                log("复用已存 appKey：沿用 k1 链直接进入老协议遥测（免按键、免重注册）")
-                let result = Result(serial: sn.isEmpty ? deviceName : sn,
-                                    bleKeyHex: Self.hex(bleKey),
-                                    appKeyHex: Self.hex(appKey),
-                                    registered: false)
-                onSuccess?(result)   // 回写当次新 bleKey 到 Keychain（不走 succeed()）
-                enterTelemetry(result: result)
-                return
-            }
-
+            // v1.2.6 关键修复：重连也必须走 5C/5D 握手，不能 INIT 后直接读寄存器。
+            // b50 实证：INIT 应答 counter=0，若跳过握手，READ 帧 it 恒为 0 → 走 INIT 的 FW 流
+            // 加密，车机不认 → 200+ READ 零应答 → 界面无数据。握手让车机回带 counter 的确认帧
+            // （5D 01 / 5C 01，b48 实证 counter=2），decrypt 把 it 推进，后续 READ 才用正确的 AES 流。
+            // 参考实现 transport.py connect() 即使已配对也必发 PING(5C)+PAIR(5D) 来同步 counter；
+            // 已配对时车机立即应答（无需按键），只有 key 失效时才需要按一次电源键。
             setPhase(.registering)
             registerTicks = 0
             // v1.2.1：传输层已改 0.15s 节流队列（不再瞬时连发打满缓冲），恢复请求-应答节奏：
             // INIT 应答一到立即发首帧 5C，给用户留出按键窗口，后续 tick 再每秒重发。
             registrationSend5D = false
+            if reuseStoredKey {
+                log("复用已存 appKey：仍走 5C/5D 握手同步 counter（已配对时车机立即应答，无需按键）")
+            }
             sendRegistrationRound()
             scheduleTick()
 
@@ -543,12 +538,15 @@ final class LegacyPairingSession {
 
     private func succeed() {
         let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
+        log(reuseStoredKey
+            ? "重连握手完成：counter 已同步，车机确认继续使用已存 appKey（无需按键）"
+            : "配对落表完成：车机已记住 appKey")
         let result = Result(serial: sn.isEmpty ? deviceName : sn,
                             bleKeyHex: Self.hex(bleKey),
                             appKeyHex: Self.hex(appKey),
-                            registered: true)
+                            registered: !reuseStoredKey)
         onSuccess?(result)
-        // v1.2.4：配对成功后不销毁会话——同一 crypto（k1 链）继续读寄存器。
+        // v1.2.4：握手成功后不销毁会话——同一 crypto（k1 链，counter 已由确认帧推进）继续读寄存器。
         enterTelemetry(result: result)
     }
 

@@ -14,12 +14,12 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.2.5",
-          "build": 50,
+          "version": "1.2.6",
+          "build": 51,
           "date": "2026-12-02T01:40:25Z",
           "size": 1270298,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "车机容量基准写测已迁移到老协议链路：设置页的寄存器探测与「写入并回读验证」现可与车机正常通信（此前因依赖已弃用的 V3 会话而失效）。支持定位容量 Ah 寄存器并按 Ah×10/×100 编码写入、强制回读比对，带风险确认。保留老协议遥测与按键提醒。",
+          "localizedDescription": "修复重连后界面无数据：重连原跳过 5C/5D 握手，counter 恒为 0 导致所有遥测 READ 被车机忽略。现改为重连也走完整握手同步 counter（已配对时无需按键），遥测数据正常刷新。若 appKey 失效会明确提示按键。",
           "minOSVersion": "16.0",
           "sha256": "bcaefa2763e4670fe43a9ed706bd4194e3275b13f6f29dca0587ab2b6364b7fd"
         }
