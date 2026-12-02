@@ -130,6 +130,25 @@ final class CoreBluetoothTransport: NSObject {
         if central.isScanning { central.stopScan() }
     }
 
+    /// b59：诊断自动重连——直接连回已记住的车机（不走设备列表扫描）。
+    /// 返回 false 表示没有可复用的 remembered 标识（需用户手动重连）。
+    func reconnectToRemembered() -> Bool {
+        guard let id = rememberedPeripheralIdentifier,
+              let found = central.retrievePeripherals(withIdentifiers: [id]).first else {
+            return false
+        }
+        wantsConnection = true
+        stopDeviceScan()
+        connect(to: found)
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in
+            guard let self, self.peripheral != nil, !self.isReady else { return }
+            self.eventLog?("自动重连 15 秒未完成：设备可能离开范围")
+            self.delegate?.transport(self, didChangeState: .failed)
+        }
+        return true
+    }
+
     /// 用户点选了一台设备（来自列表或「重连上次」）。
     func connect(identifier: UUID) {
         wantsConnection = true

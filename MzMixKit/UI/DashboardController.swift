@@ -172,11 +172,45 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    /// v1.2.13/b58：启动链路归因探针。帧不再批量入队，改由 tick 的心跳节奏经
-    /// pairing.nextScanFrame() 推进分阶段状态机（静默10s → k1 READ → k2 READ）。
-    private func startTargetScan() {
-        guard let pairing, pairing.phase == .telemetry else { return }
-        pairing.startTargetScan()
+    // MARK: - b59 k2 变体扫描（断链自动重连续扫）
+
+    /// b58 归因：READ 必须 k2 链（k1 全被车机静默丢弃——b53/b54 零应答的真正根因）；
+    /// k2 READ 能被处理但 (板04, 寄0x65, len2) 让 2024 固件崩溃断链（0.23s 内主动断开）。
+    /// 官方 App 重连也是 k2 READ 且能收到 200+ 响应 → 差异在请求内容（板/寄存器/长度）。
+    /// 本扫描逐变体探测：变体无效→车机崩溃断链→自动重连发下一个；变体有效→ACK 命中（日志可见）或静默存活。
+    private static let k2ProbeVariants: [(board: UInt8, register: UInt8, length: UInt8)] = [
+        (0x20, 0x65, 2), (0x21, 0x65, 2), (0x22, 0x65, 2),   // 老协议 ES 板 + 速度寄存器
+        (0x04, 0x32, 2), (0x04, 0x34, 2),                    // 板04 + 电量/电压
+        (0x04, 0x19, 2), (0x04, 0x10, 2), (0x04, 0x1A, 2),   // 板04 + 固件/车型信息类寄存器
+        (0x04, 0x69, 2), (0x04, 0x65, 1),                    // 板04 + 里程；长度变体
+        (0x20, 0x32, 2), (0x3D, 0x65, 2),                    // 电池板+电量；PC 板源
+    ]
+    private var k2ProbeIndex = 0
+    private var k2ProbeActive = true
+    private var k2ProbeDeadline = Date.distantPast
+
+    /// 遥测就绪后进入（或继续）变体扫描阶段。跨重连保持进度（k2ProbeIndex 不随会话重建）。
+    private func beginK2ProbePhase() {
+        guard k2ProbeActive else { return }
+        if k2ProbeIndex >= Self.k2ProbeVariants.count {
+            k2ProbeActive = false
+            log("k2 变体扫描已全部完成（\(Self.k2ProbeVariants.count) 项），转入常规轮询")
+            return
+        }
+        k2ProbeDeadline = Date().addingTimeInterval(1)
+        log("变体扫描阶段开始/继续：剩余 \(Self.k2ProbeVariants.count - k2ProbeIndex) 项（k2 链，每项间隔 4s；断链自动重连续扫）")
+    }
+
+    /// v1.2.14/b59：k2 变体扫描由 controller tick 驱动（每项间隔 4s）。
+    private func k2ProbeTick(pairing: LegacyPairingSession) {
+        guard Date() >= k2ProbeDeadline else { return }
+        let v = Self.k2ProbeVariants[k2ProbeIndex]
+        k2ProbeIndex += 1
+        k2ProbeDeadline = Date().addingTimeInterval(4)
+        if let request = pairing.buildRead(board: v.board, register: v.register, length: v.length) {
+            transport.send(request)
+            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count)：板0x\(LegacyPairingSession.hexByte(v.board)) 寄0x\(LegacyPairingSession.hexByte(v.register)) len\(v.length)（k2 链；4s 后下一发，断链则自动重连续扫）")
+        }
     }
 
     // MARK: - TFT 投屏
@@ -349,8 +383,8 @@ final class DashboardController: ObservableObject {
                 self.startPolling()
                 self.snapshot.bleConnected = true
                 self.log("老协议重连成功，开始遥测轮询")
-                // v1.2.9/b54：先做一次目标板扫描定位正确寻址，再走常规轮询。
-                self.startTargetScan()
+                // b59：进入 k2 变体扫描阶段（跨重连保持进度）。
+                self.beginK2ProbePhase()
             default:
                 break
             }
@@ -456,8 +490,8 @@ final class DashboardController: ObservableObject {
                 self.startPolling()
                 self.snapshot.bleConnected = true
                 self.log("自动配对成功，老协议遥测链路就绪，开始逐字段读寄存器")
-                // v1.2.9/b54：先做一次目标板扫描定位正确寻址，再走常规轮询。
-                self.startTargetScan()
+                // b59：进入 k2 变体扫描阶段（跨重连保持进度）。
+                self.beginK2ProbePhase()
             }
         }
         p.onSendFrame = { [weak self] bytes in
@@ -633,14 +667,11 @@ final class DashboardController: ObservableObject {
         guard connectionState == .ready else { return }
         guard heartbeat.shouldSend(rttMs: nil) else { return }
 
-        // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
+        // v1.2.4：老协议遥测优先——配对/重连成功后逐字段读寄存器。
         if let pairing, pairing.phase == .telemetry {
-            // v1.2.9/b54：目标板扫描期间暂停常规轮询。b58：本 tick 推进分阶段归因探针
-            // （nextScanFrame 状态机：静默对照 → k1 单帧 → k2 单帧），归因断链凶手。
-            if pairing.isTargetScanning {
-                if let wire = pairing.nextScanFrame() {
-                    transport.send(wire)
-                }
+            // b59：k2 变体扫描阶段——逐变体探测 (板, 寄存器, 长度)，断链由 disconnected 处理自动重连续扫。
+            if k2ProbeActive {
+                k2ProbeTick(pairing: pairing)
                 return
             }
             // v1.2.5：探测队列优先（只读扫描车机容量寄存器），其次常规遥测轮询。
@@ -828,6 +859,19 @@ extension DashboardController: BLETransportDelegate {
             pairing = nil
             awaitingCredentialDiscovery = false
             snapshot.bleConnected = false
+            // b59：变体扫描期间断链（大概率车机对上一个探针崩溃）→ 2s 后自动重连续扫。
+            if k2ProbeActive, k2ProbeIndex < Self.k2ProbeVariants.count, state == .disconnected {
+                log("变体扫描中断（疑似车机对上一探针崩溃断链），2s 后自动重连继续第 \(k2ProbeIndex + 1) 项")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    guard let self, self.k2ProbeActive,
+                          self.k2ProbeIndex < Self.k2ProbeVariants.count else { return }
+                    if self.transport.reconnectToRemembered() {
+                        self.log("自动重连中…（连上后会自动重跑握手并继续变体扫描）")
+                    } else {
+                        self.log("自动重连失败：没有已记住的车机标识，请手动重新连接")
+                    }
+                }
+            }
         }
     }
 

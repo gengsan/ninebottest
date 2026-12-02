@@ -328,21 +328,11 @@ final class LegacyPairingSession {
     private var targetProbeIndex: [UInt8: Int] = [:]
 
     /// v1.2.9/b54：目标板扫描。b53 证明 READ 帧（加密/CRC/counter/寄存器号）与参考逐字节一致，
-    /// 但 0x04 仍零应答 → 问题在寻址语义。一次实车把 source∈{3E,3D} × target∈{04,20,21,22}
-    /// 共 8 组合连续发完，收到 cmd=04 ACK 即从包内 src/dst 反推命中组合并锁定。
-    /// b58：分阶段归因探针（替代 b56/b57 的批量扫描）。
-    /// b57 实锤：① 扫描期间 GATT 超时断链（车机侧 radio 级 supervision timeout）；
-    /// ② 5D01 由 k1 直接解开（无双试命中日志）→ 免按键重连模式下车机应答用 k1，
-    /// 而 b56/b57 切 k2 后发 k2 READ 与断链强相关。为归因到「具体哪一帧杀死了链路」，
-    /// 改为：静默 10s（对照，不发帧）→ 单帧 k1 READ 等 5s → 单帧 k2 READ 等 5s → 常规轮询。
-    /// 哪个阶段完成后链路断（日志停在哪个 Stage），凶手就是哪个变量。
-    private var probeStage = 0
-    private var probeStageStart: Date?
-    private var scanSentCount = 0
-    private var scanActive = false
-    /// 探针是否进行中（controller tick 据此暂停常规轮询，避免与探针帧交错）。
-    var isTargetScanning: Bool { scanActive && phase == .telemetry }
-    private let scanRegister: UInt8 = 0x65
+    /// 但 0x04 仍零应答 → 问题在寻址语义。
+    /// b58 归因结论（实车两轮）：READ 必须 k2 链——k1 READ 车机静默丢弃（b53/b54 零应答的根因），
+    /// k2 READ 能被处理但 (0x04,寄0x65,len2) 内容让 2024 固件崩溃断链（0.23s 内主动断开）。
+    /// b59：变体扫描移交 controller 驱动（k2ProbeVariants + 断链自动重连续扫），
+    /// 会话只保留 buildRead 与 READ_ACK 解码锁定。
     private var crypto = LegacyNbCrypto()
     private var rxBuffer: [UInt8] = []
     private var appKey: [UInt8] = []
@@ -548,19 +538,9 @@ final class LegacyPairingSession {
                 log("非遥测阶段收到 READ_ACK，忽略")
                 return
             }
-            // v1.2.9/b54：扫描期命中——ACK 的 target 即请求 source，ACK 的 source 即应答板。
-            // 参考实现 request 匹配 recv.source==req.target && recv.target==req.source，
-            // 故从包内可直接反推命中组合，锁定后停止扫描。
-            if scanActive {
-                scanActive = false
-                probeStage = 3
-                let hitSource = packet.target   // 我们发帧用的 source
-                let hitBoard = packet.source    // 应答板
-                pairedSource = hitSource
-                // 命中板锁定给全部轮询字段（速度/电量/电压共用同一应答板）。
-                for spec in Self.telemetrySpecs { targetHits[spec.register] = hitBoard }
-                log("目标板扫描命中：source=0x\(Self.hexByte(hitSource)) → 板0x\(Self.hexByte(hitBoard)) 应答寄0x\(Self.hexByte(packet.index))！已锁定该组合并切回常规遥测")
-            }
+            // v1.2.9/b54：READ_ACK 的 target 即请求 source，ACK 的 source 即应答板。
+            // 参考实现 request 匹配 recv.source==req.target && recv.target==req.source。
+            // b59：变体扫描由 controller 驱动，此处只按寄存器匹配锁定目标板。
             if let spec = Self.telemetrySpecs.first(where: { $0.register == packet.index }) {
                 if targetHits[packet.index] != packet.source {
                     targetHits[packet.index] = packet.source
@@ -673,82 +653,6 @@ final class LegacyPairingSession {
         log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
-    /// v1.2.13/b58：分阶段链路归因探针，替代 b56/b57 的批量扫描。
-    /// Stage0：静默 10s（不发任何帧）——对照实验，若链路自然死亡则断链与 READ 无关（弱信号/车机休眠）。
-    /// Stage1：发单帧 k1 READ（3E→04 寄0x65），静默 5s——若链路死，凶手是 k1 帧本身。
-    /// Stage2：发单帧 k2 READ（3E→04 寄0x65），静默 5s——若链路死，凶手是 k2 帧（b57 实锤嫌疑）。
-    /// Stage3：探针结束，恢复常规轮询（保持当前链；ACK 命中路径见 feed 的 READ_ACK 分支）。
-    func startTargetScan() {
-        guard phase == .telemetry else { return }
-        scanActive = true
-        probeStage = 0
-        probeStageStart = Date()
-        scanSentCount = 0
-        log("链路归因探针启动（b58）：Stage0 静默10s → Stage1 单帧 k1 READ 等5s → Stage2 单帧 k2 READ 等5s → 常规轮询。日志停在哪个 Stage，凶手就是哪个变量")
-    }
-
-    /// b58：探针状态机推进（由 controller 的心跳节奏 tick 驱动，约 0.85s 一次）。
-    /// 返回待发送的帧（每阶段最多一帧），nil 表示本 tick 无事可做或探针已结束。
-    func nextScanFrame() -> [UInt8]? {
-        guard scanActive, phase == .telemetry else { return nil }
-        guard let start = probeStageStart else {
-            scanActive = false
-            return nil
-        }
-        let elapsed = Date().timeIntervalSince(start)
-        switch probeStage {
-        case 0:
-            guard elapsed >= 10 else { return nil }
-            log("Stage0 静默10s：链路存活 ✓（断链与空闲无关，排除弱信号/车机休眠假说）→ Stage1：发单帧 k1 READ")
-            probeStage = 1
-            probeStageStart = Date()
-            return makeProbeFrame(useK2: false)
-        case 1:
-            guard elapsed >= 5 else { return nil }
-            log("Stage1 k1 READ 后 5s：链路存活 ✓（k1 帧不是凶手）→ Stage2：发单帧 k2 READ")
-            probeStage = 2
-            probeStageStart = Date()
-            return makeProbeFrame(useK2: true)
-        case 2:
-            guard elapsed >= 5 else { return nil }
-            scanActive = false
-            probeStage = 3
-            log("Stage2 k2 READ 后 5s：链路存活 ✓（k2 帧也不是凶手，b57 断链另有原因）→ 探针结束，恢复常规轮询")
-            return nil
-        default:
-            scanActive = false
-            return nil
-        }
-    }
-
-    /// b58：构造单帧探针 READ（3E→04 寄0x65），显式指定密钥链。
-    private func makeProbeFrame(useK2: Bool) -> [UInt8]? {
-        let packet = LegacyPacket(source: 0x3E, target: 0x04,
-                                  command: 0x01, index: scanRegister,
-                                  data: [2]).packed()
-        var wire: [UInt8]
-        let chainLabel: String
-        if useK2 {
-            if crypto.usingAppKeyChain {
-                wire = crypto.encrypt(packet); chainLabel = "k2 appKey"
-            } else if let appKey = appKeyOptional, let w = crypto.encryptWithChain(packet, app: appKey) {
-                wire = w; chainLabel = "k2 appKey"
-            } else {
-                log("Stage2 跳过：appKey 为空，无法构造 k2 探针帧")
-                return nil
-            }
-        } else {
-            if !crypto.usingAppKeyChain {
-                wire = crypto.encrypt(packet); chainLabel = "k1 name"
-            } else if let w = crypto.encryptWithChain(packet, app: nil) {
-                wire = w; chainLabel = "k1 name"
-            } else { return nil }
-        }
-        scanSentCount += 1
-        log("探针 TX #\(scanSentCount) [\(chainLabel)]：source=0x3E → 目标0x04 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
-        return wire
-    }
-
     /// appKey 的可选视图（会话存的是非可选数组）。
     private var appKeyOptional: [UInt8]? { appKey.isEmpty ? nil : appKey }
 
@@ -838,7 +742,7 @@ final class LegacyPairingSession {
 
     /// 单字节 hex。避免 `hex([x])` 数组字面量同时匹配 `hex([UInt8])` 与
     /// `hex(ArraySlice<UInt8>)` 两个重载导致 Xcode 编译报 ambiguous。
-    private static func hexByte(_ b: UInt8) -> String {
+    static func hexByte(_ b: UInt8) -> String {
         String(format: "%02X", b)
     }
 
