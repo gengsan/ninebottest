@@ -558,8 +558,8 @@ final class LegacyPairingSession {
 
     /// 构建下一条老协议 READ 请求，交给传输层发送。每次只发一条，读到应答后再切下一个字段。
     func nextRead() -> [UInt8]? {
-        guard phase == .telemetry, !telemetrySpecs.isEmpty else { return nil }
-        let spec = telemetrySpecs[telemetryIndex % telemetrySpecs.count]
+        guard phase == .telemetry, !Self.telemetrySpecs.isEmpty else { return nil }
+        let spec = Self.telemetrySpecs[telemetryIndex % Self.telemetrySpecs.count]
         telemetryIndex += 1
         let target = resolvedTarget(for: spec)
         let packet = LegacyPacket(source: pairedSource, target: target,
