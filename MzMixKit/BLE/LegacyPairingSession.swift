@@ -412,9 +412,9 @@ final class LegacyPairingSession {
             // 若仍用 k1 解，magic 头（明文）仍是 5AA5，但 payload 解成乱码（如 src=4A dst=DF cmd=BA）。
             // 判据：k1 解出的包 cmd/src/dst 不属于已知合法值时，用已存 appKey 以 k2 试解；
             // 命中合法包则全局 setAppData 切到 k2，后续 READ/ACK 全部走 k2。
-            if !Self.isPlausible(packet), !appKey.isEmpty, !bleKey.isEmpty, !crypto.usingAppKeyChain {
+            if !LegacyPacket.isPlausible(packet), !appKey.isEmpty, !bleKey.isEmpty, !crypto.usingAppKeyChain {
                 if let p2 = crypto.decryptWithKey(wire, app: appKey), let packet2 = LegacyPacket.parse(p2),
-                   Self.isPlausible(packet2) {
+                   LegacyPacket.isPlausible(packet2) {
                     plain = p2
                     packet = packet2
                     crypto.setAppData(appKey)
