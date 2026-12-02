@@ -16,12 +16,12 @@
         {
           "version": "1.2.8",
           "build": 53,
-          "date": "2026-12-02T11:35:00Z",
-          "size": 1271141,
+          "date": "2026-12-02T11:37:05Z",
+          "size": 1272079,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复重连握手后遥测仍无数据：车机 INIT 自报地址 0x04（与参考实现的 0x21/0x20/0x22 不同），旧版要第 4 次 READ 才轮到 0x04 且中途空窗。新版优先用 0x04 读寄存器、READ 打完整 wire 便于校准、回前台立即补发避免长空窗。",
           "minOSVersion": "16.0",
-          "sha256": ""
+          "sha256": "34933feb253b6b9e33161a85265aeee8db66149d59f0526bd53ef2d4ec711c18"
         }
       ]
     }
