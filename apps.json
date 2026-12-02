@@ -16,12 +16,12 @@
         {
           "version": "1.2.6",
           "build": 51,
-          "date": "2026-12-02T01:40:25Z",
-          "size": 1270298,
+          "date": "2026-12-02T09:52:02Z",
+          "size": 1270314,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复重连后界面无数据：重连原跳过 5C/5D 握手，counter 恒为 0 导致所有遥测 READ 被车机忽略。现改为重连也走完整握手同步 counter（已配对时无需按键），遥测数据正常刷新。若 appKey 失效会明确提示按键。",
           "minOSVersion": "16.0",
-          "sha256": "bcaefa2763e4670fe43a9ed706bd4194e3275b13f6f29dca0587ab2b6364b7fd"
+          "sha256": "0974deb1a7180a52d9c2df111f5f8a0015701f2b55b99c42a256cdcacf06a2b9"
         }
       ]
     }
