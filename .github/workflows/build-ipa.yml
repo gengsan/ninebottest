@@ -88,8 +88,20 @@ jobs:
             build 2>&1 | tee /tmp/build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            grep -E "error:" /tmp/build.log | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+            grep -E "error:" /tmp/build.log | head -60 > CI_ERROR.txt || true
+            echo "build failed rc=$rc, errors written to CI_ERROR.txt"
             exit "$rc"
+          fi
+
+      - name: Publish compile errors for diagnosis
+        if: failure()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f CI_ERROR.txt ]; then
+            git add -f CI_ERROR.txt
+            git commit -m "ci: publish compile errors [skip ci]" || true
+            git push origin HEAD:main || true
           fi
 
       - name: Pack IPA
