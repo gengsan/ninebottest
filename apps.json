@@ -16,12 +16,12 @@
         {
           "version": "1.2.10",
           "build": 55,
-          "date": "2026-12-02T12:03:41Z",
-          "size": 1276666,
+          "date": "2026-12-02T12:30:28Z",
+          "size": 1278689,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "新增被动抓包模式（设置页）：开启后本软件连接车机只监听不发送任何帧，随后打开九号官方 App 连接车辆，本软件记录车机返回的每一帧原始数据并上传，用于校准 2024 款遥测协议（判定 V3/老协议格式、密钥派生试解）。普通连接逻辑不受影响。",
           "minOSVersion": "16.0",
-          "sha256": "5196116d6866dfee627a80a8d13fc47127f1f67f392fdcfffd7d52464a3713f3"
+          "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
         }
       ]
     }
