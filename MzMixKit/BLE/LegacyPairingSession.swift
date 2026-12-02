@@ -291,13 +291,16 @@ final class LegacyPairingSession {
     /// INIT 命中寻址的 source（本车实证 0x3E），READ 帧沿用同一 source。
     private var pairedSource: UInt8 = 0x3E
     /// 遥测轮询规格与进度。
+    /// v1.2.8/b53：0x04 提到候选首位——本车 INIT 实证车机自报 src=04，
+    /// 而参考实现用 PC(3D)→ES_BLE(21)/ES_CONTROL(20)/ES_BATT(22)，
+    /// 2024 款寻址体系整体不同，优先用实证地址 04，避免多轮轮询才试到。
     private static let telemetrySpecs: [LegacyReadSpec] = [
         LegacyReadSpec(field: .speedKmh, register: 0x65, length: 2, scale: 0.1,
-                       targets: [0x20, 0x04, 0x21]),
+                       targets: [0x04, 0x20, 0x21]),
         LegacyReadSpec(field: .batteryPercent, register: 0x32, length: 2, scale: 1,
-                       targets: [0x22, 0x04, 0x20]),
+                       targets: [0x04, 0x22, 0x20]),
         LegacyReadSpec(field: .busVoltage, register: 0x34, length: 2, scale: 0.01,
-                       targets: [0x22, 0x04, 0x20]),
+                       targets: [0x04, 0x22, 0x20]),
     ]
     private var telemetryIndex = 0
     /// 每个寄存器已确认命中的目标板（命中后锁定，不再轮询）。
@@ -618,8 +621,8 @@ final class LegacyPairingSession {
                                   command: 0x01, index: spec.register,
                                   data: [spec.length])
         let wire = crypto.encrypt(packet.packed())
-        let tail = wire.suffix(6).map { String(format: "%02X", $0) }.joined()
-        log("遥测 TX：READ 寄0x\(Self.hexByte(spec.register)) → 目标0x\(Self.hexByte(target)) it=\(crypto.it) \(wire.count)B 尾[\(tail)]")
+        // v1.2.8/b53：打完整 wire（此前只打尾 6B，无法逐字节核对参考实现的帧结构）。
+        log("遥测 TX：READ 寄0x\(Self.hexByte(spec.register)) → 目标0x\(Self.hexByte(target)) it=\(crypto.it) \(wire.count)B wire=\(Self.hex(wire))")
         return wire
     }
 

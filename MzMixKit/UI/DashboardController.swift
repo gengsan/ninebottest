@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 
 /// 自动配对期间的界面提示。v1.2.2：按车机电源键这类需要用户配合的动作，
 /// 必须在界面显眼位置、且只在真正需要时提示，而不是只写进诊断日志。
@@ -141,6 +142,26 @@ final class DashboardController: ObservableObject {
         }
         projector.log = { [weak self] message in
             Task { @MainActor in self?.log("[投屏] \(message)") }
+        }
+
+        // v1.2.8/b53：App 回到前台立刻补发一条 READ。
+        // b52 实车日志显示 READ 只发 2 条就空窗 20s（Timer 在后台暂停），
+        // 回前台主动补发可避免长时间无数据，也让目标板轮询继续推进。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeTelemetryAfterForeground() }
+        }
+    }
+
+    /// 回前台补发：重置心跳节流并立即发一条 READ（仅老协议遥测阶段）。
+    private func resumeTelemetryAfterForeground() {
+        guard connectionState == .ready, let pairing, pairing.phase == .telemetry else { return }
+        heartbeat.reset()
+        if let request = pairing.nextRead() {
+            transport.send(request)
+            log("回到前台：立即补发一条遥测 READ（心跳节流已重置）")
         }
     }
 
