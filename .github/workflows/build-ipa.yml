@@ -75,6 +75,7 @@ jobs:
 
       - name: Build (device, unsigned)
         run: |
+          set -o pipefail
           xcodebuild -project MzMixKit.xcodeproj \
             -scheme MzMixKit \
             -configuration Release \
@@ -84,7 +85,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            build
+            build 2>&1 | tee build/xcodebuild.log
+
+      - name: DIAG commit error into message
+        if: failure()
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          ERR=$(grep 'error:' build/xcodebuild.log 2>/dev/null | head -8 | tr '\n' ' ' | cut -c1-1400)
+          git commit --allow-empty -m "DIAG: ${ERR:-build failed, no error line}"
+          git push origin HEAD:main
 
       - name: Pack IPA
         run: |
