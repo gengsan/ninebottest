@@ -16,12 +16,12 @@
         {
           "version": "1.2.7",
           "build": 52,
-          "date": "2026-12-02T10:20:00Z",
-          "size": 0,
+          "date": "2026-12-02T10:48:01Z",
+          "size": 1271141,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复重连后即使握手成功仍无遥测数据：车机落表后会改用 k2=sha1(appKey,ble) 加密确认帧，旧版只用 k1 解出乱码导致握手超时。新版对确认帧做 k1/k2 双试自动切换密钥链，重连稳定性大幅提升。",
           "minOSVersion": "16.0",
-          "sha256": ""
+          "sha256": "d5f29ffe33f77c7cb393f2202bf0c22835b5c0b6cd416815f3c41abfadc919ef"
         }
       ]
     }
