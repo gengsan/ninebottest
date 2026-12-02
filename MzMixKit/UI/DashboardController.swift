@@ -172,14 +172,11 @@ final class DashboardController: ObservableObject {
         }
     }
 
-    /// v1.2.9/b54：启动目标板扫描——一次性把 8 组 READ 全部入队，
-    /// 由 transport 的 0.15s 节流逐帧写出（不会瞬时打满写缓冲），覆盖 source×target 全组合。
+    /// v1.2.12/b57：启动目标板扫描。帧不再一次性入队（b56 突发 16 帧后车机静默/疑似断链），
+    /// 改由 tick 的心跳节奏经 pairing.nextScanFrame() 逐帧发送（约 0.85s 一帧，16 帧 ≈ 14s）。
     private func startTargetScan() {
         guard let pairing, pairing.phase == .telemetry else { return }
-        let frames = pairing.startTargetScan()
-        guard !frames.isEmpty else { return }
-        for wire in frames { transport.send(wire) }
-        log("目标板扫描：\(frames.count) 组 READ 已全部入队（节流发送，约 \(String(format: "%.1f", Double(frames.count) * 0.15))s 发完）")
+        pairing.startTargetScan()
     }
 
     // MARK: - TFT 投屏
@@ -638,8 +635,15 @@ final class DashboardController: ObservableObject {
 
         // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
         if let pairing, pairing.phase == .telemetry {
-            // v1.2.9/b54：目标板扫描期间暂停常规轮询，避免与 8 组扫描帧交错干扰命中判断。
-            if pairing.isTargetScanning { return }
+            // v1.2.9/b54：目标板扫描期间暂停常规轮询。b57：扫描帧改由本 tick 按心跳
+            // 节奏逐帧发送（nextScanFrame），不再 2.4s 突发——对齐官方 App 读请求节奏，
+            // 排除「突发速率触发车机保护断链」假设。
+            if pairing.isTargetScanning {
+                if let wire = pairing.nextScanFrame() {
+                    transport.send(wire)
+                }
+                return
+            }
             // v1.2.5：探测队列优先（只读扫描车机容量寄存器），其次常规遥测轮询。
             if !probeQueue.isEmpty {
                 let (board, register) = probeQueue.removeFirst()

@@ -356,6 +356,14 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        // v1.2.12/b57：无条件记录断链（此前断链完全静默，无法区分「车机不应答」与
+        // 「车机主动断链」——b56 实车日志显示扫描帧发完后 21s 内零日志、12s 兜底从未触发，
+        // 疑似车机收到 READ 后主动断链导致会话销毁）。error 有值即 iOS 上报的断开原因。
+        if let error {
+            eventLog?("GATT 已断开（车机侧断链）：\(error.localizedDescription)")
+        } else {
+            eventLog?("GATT 已断开（车机侧断链或信号丢失，iOS 未上报错误）")
+        }
         stopFlushTimer()
         clearPendingWrites(reason: "车机断开")
         delegate?.transport(self, didChangeState: .disconnected)

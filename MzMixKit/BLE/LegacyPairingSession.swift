@@ -330,7 +330,9 @@ final class LegacyPairingSession {
     /// v1.2.9/b54：目标板扫描。b53 证明 READ 帧（加密/CRC/counter/寄存器号）与参考逐字节一致，
     /// 但 0x04 仍零应答 → 问题在寻址语义。一次实车把 source∈{3E,3D} × target∈{04,20,21,22}
     /// 共 8 组合连续发完，收到 cmd=04 ACK 即从包内 src/dst 反推命中组合并锁定。
-    private var scanPending: [(source: UInt8, target: UInt8)] = []
+    /// b57：扫描队列，元素 = (source, target, useK2)。由 nextScanFrame() 按
+    /// 心跳节奏逐帧取出，useK2=false 表示用 k1=sha1(name,ble) 链加密。
+    private var scanQueue: [(source: UInt8, target: UInt8, useK2: Bool)] = []
     private var scanSentCount = 0
     private var scanActive = false
     /// 扫描是否进行中（controller tick 据此暂停常规轮询，避免与扫描帧交错）。
@@ -548,7 +550,7 @@ final class LegacyPairingSession {
             // 故从包内可直接反推命中组合，锁定后停止扫描。
             if scanActive {
                 scanActive = false
-                scanPending = []
+                scanQueue = []
                 let hitSource = packet.target   // 我们发帧用的 source
                 let hitBoard = packet.source    // 应答板
                 pairedSource = hitSource
@@ -668,49 +670,67 @@ final class LegacyPairingSession {
         log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
-    /// v1.2.9/b54：启动目标板扫描，返回 READ 帧供 controller 一次性连续入队。
-    /// b56：8 组寻址（source∈{3E,3D} × target∈{04,20,21,22}）× k2/k1 双密钥链 = 16 帧。
-    /// 每组先发当前链一帧（5D01 后应为 k2），再发另一链一帧，任一链 ACK 命中即锁定。
-    func startTargetScan() -> [[UInt8]] {
-        guard phase == .telemetry else { return [] }
-        scanPending = []
+    /// v1.2.12/b57：启动目标板扫描。不再一次性入队 16 帧突发（b56 实车日志显示扫描帧
+    /// 发完后车机静默/疑似断链，突发速率可能触发车机保护），改为扫描队列 + nextScanFrame()
+    /// 由心跳节奏（0.85s/帧）逐帧发送，对齐官方 App 实测的读请求节奏（~3 帧/秒）。
+    /// 队列 = 8 组寻址（source∈{3E,3D} × target∈{04,20,21,22}）× k2/k1 两链 = 16 帧。
+    func startTargetScan() {
+        guard phase == .telemetry else { return }
+        scanQueue = []
         for s in scanSources {
             for t in scanTargets {
-                scanPending.append((s, t))
+                scanQueue.append((s, t, true))   // 先当前链（5D01 后应为 k2）
+                scanQueue.append((s, t, false))  // 再另一链（k1）
             }
         }
         scanSentCount = 0
         scanActive = true
-        let total = scanPending.count * 2
-        log("目标板扫描启动（b56 双密钥链）：寄0x\(Self.hexByte(scanRegister)) × \(scanPending.count) 组合 × k2/k1 两链 = \(total) 帧，连续发完看哪组回 cmd=04")
-        var frames: [[UInt8]] = []
-        for pair in scanPending {
-            let packet = LegacyPacket(source: pair.source, target: pair.target,
-                                      command: 0x01, index: scanRegister,
-                                      data: [2]).packed()
-            // 当前链（5D01 后已 setAppData，应为 k2）
-            let wire1 = crypto.encrypt(packet)
-            log("扫描 TX #\(scanSentCount + 1)/\(total) [\(crypto.usingAppKeyChain ? "k2 appKey" : "k1 name")]：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire1))")
-            frames.append(wire1)
-            scanSentCount += 1
-            // 另一链
-            let altApp: [UInt8]? = crypto.usingAppKeyChain ? nil : appKey
-            if let wire2 = crypto.encryptWithChain(packet, app: altApp) {
-                log("扫描 TX #\(scanSentCount + 1)/\(total) [\(altApp == nil ? "k1 name" : "k2 appKey")]：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire2))")
-                frames.append(wire2)
-                scanSentCount += 1
-            }
-        }
-        // 兜底：全部帧发出后 12s 无任何 ACK 则自动结束扫描，恢复常规轮询（不永久停摆）。
+        log("目标板扫描启动（b57 单帧节奏）：寄0x\(Self.hexByte(scanRegister)) × \(scanSources.count * scanTargets.count) 组合 × k2/k1 两链 = \(scanQueue.count) 帧，每帧间隔随心跳节奏，任一 ACK 命中即锁定")
+        // 兜底：30s 无任何 ACK 则自动结束扫描，恢复常规轮询（b56 的 12s 从未触发过，
+        // 因为扫描帧发完后车机疑似断链导致会话销毁；b57 加断链日志后可确诊）。
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
             guard let self, self.scanActive else { return }
             self.scanActive = false
-            self.scanPending = []
-            self.log("目标板扫描 12s 无应答，恢复常规轮询（source/target/密钥链保持现状）")
+            self.scanQueue = []
+            self.log("目标板扫描 30s 无应答，恢复常规轮询（source/target/密钥链保持现状）")
         }
-        return frames
     }
+
+    /// b57：取出下一条扫描帧（由 controller 的心跳节奏 tick 驱动，约 0.85s 一帧）。
+    /// 返回 nil 表示扫描结束（队列空或未激活）。
+    func nextScanFrame() -> [UInt8]? {
+        guard scanActive, phase == .telemetry else { return nil }
+        guard !scanQueue.isEmpty else {
+            scanActive = false
+            return nil
+        }
+        let item = scanQueue.removeFirst()
+        scanSentCount += 1
+        let packet = LegacyPacket(source: item.source, target: item.target,
+                                  command: 0x01, index: scanRegister,
+                                  data: [2]).packed()
+        var wire: [UInt8]
+        var chainLabel: String
+        if item.useK2 {
+            if crypto.usingAppKeyChain {
+                wire = crypto.encrypt(packet); chainLabel = "k2 appKey"
+            } else if let appKey = appKeyOptional, let w = crypto.encryptWithChain(packet, app: appKey) {
+                wire = w; chainLabel = "k2 appKey"
+            } else { return nil }
+        } else {
+            if !crypto.usingAppKeyChain {
+                wire = crypto.encrypt(packet); chainLabel = "k1 name"
+            } else if let w = crypto.encryptWithChain(packet, app: nil) {
+                wire = w; chainLabel = "k1 name"
+            } else { return nil }
+        }
+        log("扫描 TX #\(scanSentCount)/16 [\(chainLabel)]：source=0x\(Self.hexByte(item.source)) → 目标0x\(Self.hexByte(item.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
+        return wire
+    }
+
+    /// appKey 的可选视图（会话存的是非可选数组）。
+    private var appKeyOptional: [UInt8]? { appKey.isEmpty ? nil : appKey }
 
     /// 构建下一条老协议 READ 请求，交给传输层发送。每次只发一条，读到应答后再切下一个字段。
     func nextRead() -> [UInt8]? {
