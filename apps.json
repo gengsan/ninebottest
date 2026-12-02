@@ -16,12 +16,12 @@
         {
           "version": "1.2.12",
           "build": 57,
-          "date": "2026-12-02T14:10:00Z",
-          "size": 1278689,
+          "date": "2026-12-02T14:41:18Z",
+          "size": 1279961,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "扫描节奏改造 + 断链可见性：b56 实证扫描帧突发发送后车机静默且 12s 兜底从未触发，疑似车机对突发 READ 主动断链。b57 把 16 帧双链扫描改为心跳节奏逐帧发送（约 0.85s 一帧，对齐官方 App 读请求节奏），兜底延长到 30s；GATT 断链无条件打日志（含 iOS 上报的错误原因），确诊车机是否对 READ 主动断链。",
           "minOSVersion": "16.0",
-          "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
+          "sha256": "49bd2f7271f9cdd93b0ac7e087cb6861b9c006329f30d896706e07037d67dce8"
         },
         {
           "version": "1.2.11",
