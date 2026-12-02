@@ -14,14 +14,14 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.2.8",
-          "build": 53,
-          "date": "2026-12-02T11:37:05Z",
+          "version": "1.2.9",
+          "build": 54,
+          "date": "2026-12-02T11:52:00Z",
           "size": 1272079,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "修复重连握手后遥测仍无数据：车机 INIT 自报地址 0x04（与参考实现的 0x21/0x20/0x22 不同），旧版要第 4 次 READ 才轮到 0x04 且中途空窗。新版优先用 0x04 读寄存器、READ 打完整 wire 便于校准、回前台立即补发避免长空窗。",
+          "localizedDescription": "遥测寻址自动定位：READ 帧已证实与参考实现逐字节一致但车机不应答，问题在 source/target 组合。新版连接后自动把 source(3E/3D)×target(04/20/21/22) 共 8 组只读扫描一遍，哪组回遥测就锁定哪组，无需用户操作。",
           "minOSVersion": "16.0",
-          "sha256": "34933feb253b6b9e33161a85265aeee8db66149d59f0526bd53ef2d4ec711c18"
+          "sha256": ""
         }
       ]
     }

@@ -165,6 +165,16 @@ final class DashboardController: ObservableObject {
         }
     }
 
+    /// v1.2.9/b54：启动目标板扫描——一次性把 8 组 READ 全部入队，
+    /// 由 transport 的 0.15s 节流逐帧写出（不会瞬时打满写缓冲），覆盖 source×target 全组合。
+    private func startTargetScan() {
+        guard let pairing, pairing.phase == .telemetry else { return }
+        let frames = pairing.startTargetScan()
+        guard !frames.isEmpty else { return }
+        for wire in frames { transport.send(wire) }
+        log("目标板扫描：\(frames.count) 组 READ 已全部入队（节流发送，约 \(String(format: "%.1f", Double(frames.count) * 0.15))s 发完）")
+    }
+
     // MARK: - TFT 投屏
 
     /// 启动投屏。投屏 BLE 帧用独立 cipher（counter 链独立），凭证来自 Keychain。
@@ -335,6 +345,8 @@ final class DashboardController: ObservableObject {
                 self.startPolling()
                 self.snapshot.bleConnected = true
                 self.log("老协议重连成功，开始遥测轮询")
+                // v1.2.9/b54：先做一次目标板扫描定位正确寻址，再走常规轮询。
+                self.startTargetScan()
             default:
                 break
             }
@@ -440,6 +452,8 @@ final class DashboardController: ObservableObject {
                 self.startPolling()
                 self.snapshot.bleConnected = true
                 self.log("自动配对成功，老协议遥测链路就绪，开始逐字段读寄存器")
+                // v1.2.9/b54：先做一次目标板扫描定位正确寻址，再走常规轮询。
+                self.startTargetScan()
             }
         }
         p.onSendFrame = { [weak self] bytes in
@@ -617,6 +631,8 @@ final class DashboardController: ObservableObject {
 
         // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
         if let pairing, pairing.phase == .telemetry {
+            // v1.2.9/b54：目标板扫描期间暂停常规轮询，避免与 8 组扫描帧交错干扰命中判断。
+            if pairing.isTargetScanning { return }
             // v1.2.5：探测队列优先（只读扫描车机容量寄存器），其次常规遥测轮询。
             if !probeQueue.isEmpty {
                 let (board, register) = probeQueue.removeFirst()

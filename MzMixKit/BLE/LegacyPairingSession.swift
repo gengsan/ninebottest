@@ -306,6 +306,18 @@ final class LegacyPairingSession {
     /// 每个寄存器已确认命中的目标板（命中后锁定，不再轮询）。
     private var targetHits: [UInt8: UInt8] = [:]
     private var targetProbeIndex: [UInt8: Int] = [:]
+
+    /// v1.2.9/b54：目标板扫描。b53 证明 READ 帧（加密/CRC/counter/寄存器号）与参考逐字节一致，
+    /// 但 0x04 仍零应答 → 问题在寻址语义。一次实车把 source∈{3E,3D} × target∈{04,20,21,22}
+    /// 共 8 组合连续发完，收到 cmd=04 ACK 即从包内 src/dst 反推命中组合并锁定。
+    private var scanPending: [(source: UInt8, target: UInt8)] = []
+    private var scanSentCount = 0
+    private var scanActive = false
+    /// 扫描是否进行中（controller tick 据此暂停常规轮询，避免与扫描帧交错）。
+    var isTargetScanning: Bool { scanActive && phase == .telemetry }
+    private let scanRegister: UInt8 = 0x65
+    private let scanSources: [UInt8] = [0x3E, 0x3D]
+    private let scanTargets: [UInt8] = [0x04, 0x20, 0x21, 0x22]
     private var crypto = LegacyNbCrypto()
     private var rxBuffer: [UInt8] = []
     private var appKey: [UInt8] = []
@@ -499,6 +511,19 @@ final class LegacyPairingSession {
                 log("非遥测阶段收到 READ_ACK，忽略")
                 return
             }
+            // v1.2.9/b54：扫描期命中——ACK 的 target 即请求 source，ACK 的 source 即应答板。
+            // 参考实现 request 匹配 recv.source==req.target && recv.target==req.source，
+            // 故从包内可直接反推命中组合，锁定后停止扫描。
+            if scanActive {
+                scanActive = false
+                scanPending = []
+                let hitSource = packet.target   // 我们发帧用的 source
+                let hitBoard = packet.source    // 应答板
+                pairedSource = hitSource
+                // 命中板锁定给全部轮询字段（速度/电量/电压共用同一应答板）。
+                for spec in Self.telemetrySpecs { targetHits[spec.register] = hitBoard }
+                log("目标板扫描命中：source=0x\(Self.hexByte(hitSource)) → 板0x\(Self.hexByte(hitBoard)) 应答寄0x\(Self.hexByte(packet.index))！已锁定该组合并切回常规遥测")
+            }
             if let spec = Self.telemetrySpecs.first(where: { $0.register == packet.index }) {
                 if targetHits[packet.index] != packet.source {
                     targetHits[packet.index] = packet.source
@@ -609,6 +634,40 @@ final class LegacyPairingSession {
         setPhase(.done)
         setPhase(.telemetry)
         log("老协议遥测链路就绪：k1=sha1(name,bleKey) · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
+    }
+
+    /// v1.2.9/b54：启动目标板扫描，返回 8 组 READ 帧供 controller 一次性连续入队。
+    /// 固定寄存器 0x65（速度），把 source∈{3E,3D} × target∈{04,20,21,22} 全部组合发一遍。
+    func startTargetScan() -> [[UInt8]] {
+        guard phase == .telemetry else { return [] }
+        scanPending = []
+        for s in scanSources {
+            for t in scanTargets {
+                scanPending.append((s, t))
+            }
+        }
+        scanSentCount = 0
+        scanActive = true
+        log("目标板扫描启动：寄0x\(Self.hexByte(scanRegister)) × \(scanPending.count) 组合（source \(scanSources.map { "0x"+Self.hexByte($0) }.joined(separator: "/")) × target \(scanTargets.map { "0x"+Self.hexByte($0) }.joined(separator: "/"))），连续发完看哪组回 cmd=04")
+        var frames: [[UInt8]] = []
+        for pair in scanPending {
+            let packet = LegacyPacket(source: pair.source, target: pair.target,
+                                      command: 0x01, index: scanRegister,
+                                      data: [2])
+            let wire = crypto.encrypt(packet.packed())
+            log("扫描 TX #\(scanSentCount + 1)/\(scanPending.count)：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
+            frames.append(wire)
+            scanSentCount += 1
+        }
+        // 兜底：8 组发出后 12s 无任何 ACK 则自动结束扫描，恢复常规轮询（不永久停摆）。
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, self.scanActive else { return }
+            self.scanActive = false
+            self.scanPending = []
+            self.log("目标板扫描 12s 无应答，恢复常规轮询（source/target 保持现状）")
+        }
+        return frames
     }
 
     /// 构建下一条老协议 READ 请求，交给传输层发送。每次只发一条，读到应答后再切下一个字段。
