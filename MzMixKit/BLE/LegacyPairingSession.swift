@@ -450,19 +450,19 @@ final class LegacyPairingSession {
             if let spec = Self.telemetrySpecs.first(where: { $0.register == packet.index }) {
                 if targetHits[packet.index] != packet.source {
                     targetHits[packet.index] = packet.source
-                    log("遥测命中：寄0x\(Self.hex([packet.index])) 由板 0x\(Self.hex([packet.source])) 应答，已锁定该目标")
+                    log("遥测命中：寄0x\(Self.hexByte(packet.index)) 由板 0x\(Self.hexByte(packet.source)) 应答，已锁定该目标")
                 }
                 onPlainText?(packet.source, packet.index, packet.data)
                 let updates = Self.decode(packet: packet, spec: spec)
                 if updates.isEmpty {
-                    log("遥测 寄0x\(Self.hex([packet.index])) 解码失败：data \(packet.data.count)B 不足 \(spec.length)B")
+                    log("遥测 寄0x\(Self.hexByte(packet.index)) 解码失败：data \(packet.data.count)B 不足 \(spec.length)B")
                 } else {
                     onTelemetry?(updates)
                 }
             } else {
                 // 探测期其他寄存器的应答也回传给 controller 打日志（复用现有探测 UI）。
                 onPlainText?(packet.source, packet.index, packet.data)
-                log("遥测 READ_ACK 寄0x\(Self.hex([packet.index])) data=\(Self.hex(packet.data))（非轮询字段，仅记录）")
+                log("遥测 READ_ACK 寄0x\(Self.hexByte(packet.index)) data=\(Self.hex(packet.data))（非轮询字段，仅记录）")
             }
 
         default:
@@ -553,7 +553,7 @@ final class LegacyPairingSession {
         stop()   // 停掉注册/INIT 的 1s tick；遥测读由 controller 的 0.1s tick 驱动
         setPhase(.done)
         setPhase(.telemetry)
-        log("老协议遥测链路就绪：k1=sha1(name,bleKey) · source=0x\(Self.hex([pairedSource])) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
+        log("老协议遥测链路就绪：k1=sha1(name,bleKey) · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
     /// 构建下一条老协议 READ 请求，交给传输层发送。每次只发一条，读到应答后再切下一个字段。
@@ -567,7 +567,7 @@ final class LegacyPairingSession {
                                   data: [spec.length])
         let wire = crypto.encrypt(packet.packed())
         let tail = wire.suffix(6).map { String(format: "%02X", $0) }.joined()
-        log("遥测 TX：READ 寄0x\(Self.hex([spec.register])) → 目标0x\(Self.hex([target])) it=\(crypto.it) \(wire.count)B 尾[\(tail)]")
+        log("遥测 TX：READ 寄0x\(Self.hexByte(spec.register)) → 目标0x\(Self.hexByte(target)) it=\(crypto.it) \(wire.count)B 尾[\(tail)]")
         return wire
     }
 
@@ -609,6 +609,12 @@ final class LegacyPairingSession {
 
     private static func hex(_ bytes: [UInt8]) -> String {
         bytes.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// 单字节 hex。避免 `hex([x])` 数组字面量同时匹配 `hex([UInt8])` 与
+    /// `hex(ArraySlice<UInt8>)` 两个重载导致 Xcode 编译报 ambiguous。
+    private static func hexByte(_ b: UInt8) -> String {
+        String(format: "%02X", b)
     }
 
     /// hex 字符串转字节（奇数长度/非 hex 字符返回 nil）。用于重连复用 Keychain 的 appKey。
