@@ -441,6 +441,11 @@ final class LegacyPairingSession {
         case (0x5C, 0):
             log("5C 00：车机仍未记住这把 key（可能需要按一次电源键），继续注册…")
 
+        case (0x05, _):
+            // v1.2.5 WRITE_ACK：车机确认写入（参考实现 transport.py Command.WRITE_ACK=0x05）。
+            // 真正的成功判据仍以控制器回读比对为准，这里只记录车机已应答。
+            log("WRITE_ACK：车机确认写入 寄0x\(Self.hexByte(packet.index))（最终以回读比对为准）")
+
         case (0x04, _):
             // v1.2.4 READ_ACK：命中则锁定目标板、解出遥测字段。
             guard phase == .telemetry else {
@@ -577,6 +582,35 @@ final class LegacyPairingSession {
         let idx = targetProbeIndex[spec.register] ?? 0
         targetProbeIndex[spec.register] = idx + 1
         return spec.targets[idx % spec.targets.count]
+    }
+
+    // MARK: - 任意寄存器读写（v1.2.5：车机容量基准探测/写入）
+
+    /// 构建任意寄存器老协议 READ 请求（探测/写回读验证用）。
+    /// source 沿用配对命中的板（本车 0x3E），target 直接取调用方给的板号，不走遥测候选轮询。
+    func buildRead(board: UInt8, register: UInt8, length: UInt8 = 2) -> [UInt8]? {
+        guard phase == .telemetry else { return nil }
+        let packet = LegacyPacket(source: pairedSource, target: board,
+                                  command: 0x01, index: register,
+                                  data: [length])
+        let wire = crypto.encrypt(packet.packed())
+        log("探测/验证 TX：READ 板0x\(Self.hexByte(board)) 寄0x\(Self.hexByte(register)) it=\(crypto.it)")
+        return wire
+    }
+
+    /// 构建任意寄存器老协议 WRITE 请求（cmd 0x02）。
+    /// 明文 data 段 = [len] + data（对齐参考实现 V3 encryptWrite 与 Ninebot 老协议帧格式）。
+    /// 写入结果必须由调用方回读验证；本方法只负责组帧，不做任何状态变更。
+    func buildWrite(board: UInt8, register: UInt8, data: [UInt8]) -> [UInt8]? {
+        guard phase == .telemetry else { return nil }
+        var payload: [UInt8] = [UInt8(data.count)]
+        payload += data
+        let packet = LegacyPacket(source: pairedSource, target: board,
+                                  command: 0x02, index: register,
+                                  data: payload)
+        let wire = crypto.encrypt(packet.packed())
+        log("写入 TX：WRITE 板0x\(Self.hexByte(board)) 寄0x\(Self.hexByte(register)) data=\(Self.hex(data)) it=\(crypto.it)")
+        return wire
     }
 
     private func fail() {

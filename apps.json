@@ -14,12 +14,12 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.2.4",
-          "build": 49,
+          "version": "1.2.5",
+          "build": 50,
           "date": "2026-12-02T00:48:58Z",
           "size": 1269761,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "遥测改走已验证的老协议链路：配对/重连后沿用同一条 k1 加密链直接读寄存器（车速 0x65、电量 0x32、电压 0x34），不再用实车零应答的 V3 0x6005 握手。重连复用已存凭证免按键，当次 bleKey 自动刷新。保留按键提醒与霓虹图标。",
+          "localizedDescription": "车机容量基准写测已迁移到老协议链路：设置页的寄存器探测与「写入并回读验证」现可与车机正常通信（此前因依赖已弃用的 V3 会话而失效）。支持定位容量 Ah 寄存器并按 Ah×10/×100 编码写入、强制回读比对，带风险确认。保留老协议遥测与按键提醒。",
           "minOSVersion": "16.0",
           "sha256": "ba2b6faf146d5bd2b373abf8f0fdfd6ad9ac71129fdc946daa58bf9a4fa52755"
         }

@@ -581,7 +581,13 @@ final class DashboardController: ObservableObject {
 
         // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
         if let pairing, pairing.phase == .telemetry {
-            if let request = pairing.nextRead() {
+            // v1.2.5：探测队列优先（只读扫描车机容量寄存器），其次常规遥测轮询。
+            if !probeQueue.isEmpty {
+                let (board, register) = probeQueue.removeFirst()
+                if let request = pairing.buildRead(board: board, register: register) {
+                    transport.send(request)
+                }
+            } else if let request = pairing.nextRead() {
                 transport.send(request)
             }
             return
@@ -609,13 +615,13 @@ final class DashboardController: ObservableObject {
     /// 启动只读扫描：结果经 onPlainText 打进诊断日志（同步远程上传），
     /// 拿日志回来定位「车机配置容量（Ah）」所在寄存器后才考虑写入。
     func startRegisterProbe() {
-        guard connectionState == .ready, let session, session.isReady else {
-            log("寄存器探测失败：请先连接车机并完成握手")
+        guard connectionState == .ready, let pairing, pairing.phase == .telemetry else {
+            log("寄存器探测失败：请先连接车机并完成老协议配对（读到电量/电压数据后重试）")
             return
         }
         probeQueue = Self.probeCandidates
         plainLogUntil = Date().addingTimeInterval(120)
-        log("开始只读探测 \(probeQueue.count) 个候选寄存器（~30 秒），解码结果见下方/远程日志")
+        log("开始老协议只读探测 \(probeQueue.count) 个候选寄存器（~30 秒），解码结果见下方/远程日志")
     }
 
     /// 明文解码记录（探测期/写入验证期才打日志）。
@@ -644,8 +650,8 @@ final class DashboardController: ObservableObject {
 
     /// 写入并验证：读原值 → 写入 → 等 1.2s → 回读比对。任一步失败即中止。
     func writeRegisterAndVerify(board: UInt8, register: UInt8, valueLE: UInt16) {
-        guard connectionState == .ready, let session, session.isReady else {
-            log("写入失败：车机未就绪")
+        guard connectionState == .ready, let pairing, pairing.phase == .telemetry else {
+            log("写入失败：车机未进入老协议遥测（请先连接并完成配对）")
             return
         }
         let key = String(format: "%02X:%02X", board, register)
@@ -654,7 +660,7 @@ final class DashboardController: ObservableObject {
             guard let self else { return }
             // 1) 读原值
             let t0 = Date()
-            guard let rd = session.buildRead(board: board, register: register) else { return }
+            guard let rd = pairing.buildRead(board: board, register: register) else { return }
             self.transport.send(rd)
             var before: [UInt8]? = nil
             for _ in 0..<20 {
@@ -662,19 +668,19 @@ final class DashboardController: ObservableObject {
                 if let d = self.plainAfter(key, t0) { before = d; break }
             }
             guard let before, before.count >= 2 else {
-                await self.delayedLog("写入中止：回读原值超时（寄存器可能不可读）")
+                await self.delayedLog("写入中止：回读原值超时（寄存器可能不可读或板号不对）")
                 return
             }
             let beforeLE = Int(before[0]) | (Int(before[1]) << 8)
             await self.delayedLog(String(format: "原值 LE=%d（0x%04X），准备写入 %d（0x%04X）", beforeLE, beforeLE, valueLE, valueLE))
             // 2) 写入
-            guard let wr = session.buildWrite(board: board, register: register,
+            guard let wr = pairing.buildWrite(board: board, register: register,
                                               data: [UInt8(valueLE & 0xFF), UInt8(valueLE >> 8)]) else { return }
             self.transport.send(wr)
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             // 3) 回读验证
             let t1 = Date()
-            guard let rd2 = session.buildRead(board: board, register: register) else { return }
+            guard let rd2 = pairing.buildRead(board: board, register: register) else { return }
             self.transport.send(rd2)
             var after: [UInt8]? = nil
             for _ in 0..<20 {
