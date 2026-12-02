@@ -16,12 +16,12 @@
         {
           "version": "1.2.5",
           "build": 50,
-          "date": "2026-12-02T00:48:58Z",
-          "size": 1269761,
+          "date": "2026-12-02T01:40:25Z",
+          "size": 1270298,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "车机容量基准写测已迁移到老协议链路：设置页的寄存器探测与「写入并回读验证」现可与车机正常通信（此前因依赖已弃用的 V3 会话而失效）。支持定位容量 Ah 寄存器并按 Ah×10/×100 编码写入、强制回读比对，带风险确认。保留老协议遥测与按键提醒。",
           "minOSVersion": "16.0",
-          "sha256": "ba2b6faf146d5bd2b373abf8f0fdfd6ad9ac71129fdc946daa58bf9a4fa52755"
+          "sha256": "bcaefa2763e4670fe43a9ed706bd4194e3275b13f6f29dca0587ab2b6364b7fd"
         }
       ]
     }
