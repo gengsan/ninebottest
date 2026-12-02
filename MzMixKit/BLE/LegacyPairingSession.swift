@@ -653,6 +653,12 @@ final class LegacyPairingSession {
         log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
+    /// b60 诊断：强制设置下一帧 counter（仅诊断用）。官方 App 请求 counter 为 3,5,7…（+2），
+    /// 我们的 crypto 默认每帧 +1（3,4,5…）与车机期望不符——b59 实锤第 2 帧 it=4 必断链。
+    func forceCounter(_ value: UInt32) {
+        crypto.it = value
+    }
+
     /// appKey 的可选视图（会话存的是非可选数组）。
     private var appKeyOptional: [UInt8]? { appKey.isEmpty ? nil : appKey }
 

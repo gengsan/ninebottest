@@ -188,6 +188,8 @@ final class DashboardController: ObservableObject {
     private var k2ProbeIndex = 0
     private var k2ProbeActive = true
     private var k2ProbeDeadline = Date.distantPast
+    /// b60：counter 步数按连接重置（车机每次连接都从 it=3 起算）。
+    private var k2ProbeCounterStep = 0
 
     /// 遥测就绪后进入（或继续）变体扫描阶段。跨重连保持进度（k2ProbeIndex 不随会话重建）。
     private func beginK2ProbePhase() {
@@ -198,6 +200,7 @@ final class DashboardController: ObservableObject {
             return
         }
         k2ProbeDeadline = Date().addingTimeInterval(1)
+        k2ProbeCounterStep = 0
         log("变体扫描阶段开始/继续：剩余 \(Self.k2ProbeVariants.count - k2ProbeIndex) 项（k2 链，每项间隔 4s；断链自动重连续扫）")
     }
 
@@ -205,11 +208,14 @@ final class DashboardController: ObservableObject {
     private func k2ProbeTick(pairing: LegacyPairingSession) {
         guard Date() >= k2ProbeDeadline else { return }
         let v = Self.k2ProbeVariants[k2ProbeIndex]
+        let forcedCounter = UInt32(3 + 2 * k2ProbeCounterStep)   // b60：官方请求 counter 3,5,7,…（+2）
+        pairing.forceCounter(forcedCounter)
+        k2ProbeCounterStep += 1
         k2ProbeIndex += 1
         k2ProbeDeadline = Date().addingTimeInterval(4)
         if let request = pairing.buildRead(board: v.board, register: v.register, length: v.length) {
             transport.send(request)
-            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count)：板0x\(LegacyPairingSession.hexByte(v.board)) 寄0x\(LegacyPairingSession.hexByte(v.register)) len\(v.length)（k2 链；4s 后下一发，断链则自动重连续扫）")
+            log("变体探针 #\(k2ProbeIndex)/\(Self.k2ProbeVariants.count)：板0x\(LegacyPairingSession.hexByte(v.board)) 寄0x\(LegacyPairingSession.hexByte(v.register)) len\(v.length) it=\(forcedCounter)（+2 奇数 counter；4s 后下一发，断链则自动重连续扫）")
         }
     }
 
