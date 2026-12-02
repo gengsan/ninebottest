@@ -16,12 +16,12 @@
         {
           "version": "1.2.14",
           "build": 59,
-          "date": "2026-12-02T15:55:00Z",
-          "size": 1279750,
+          "date": "2026-12-02T15:31:19Z",
+          "size": 1279115,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "k2 变体扫描 + 断链自动重连续扫：b58 归因实锤——READ 必须走 k2（k1 全被车机静默丢弃，这才是 b53/b54 零应答的真正根因），而 k2 READ (板04,寄0x65,len2) 的请求内容让 2024 固件崩溃断链（0.23s 主动断开）。官方 App 重连同为 k2 READ 且收到 200+ 响应 → 差异在请求内容。b59 逐变体扫描 12 组 (板,寄存器,长度) 组合，变体无效触发断链时 2s 后自动重连继续下一项。",
           "minOSVersion": "16.0",
-          "sha256": "7de19c98a0a949d58a284662ddd9789adaf9fa52524621ad7a5d8bce01b3e4e7"
+          "sha256": "e79a6ba3070838bb21cb26bedbfcabe4d351e8e5839cf690bdaf61b348257d93"
         },
         {
           "version": "1.2.13",
