@@ -75,6 +75,7 @@ jobs:
 
       - name: Build (device, unsigned)
         run: |
+          set -o pipefail
           xcodebuild -project MzMixKit.xcodeproj \
             -scheme MzMixKit \
             -configuration Release \
@@ -84,7 +85,12 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
-            build
+            build 2>&1 | tee /tmp/build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:" /tmp/build.log | head -40 | while IFS= read -r line; do echo "::error::${line}"; done
+            exit "$rc"
+          fi
 
       - name: Pack IPA
         run: |
