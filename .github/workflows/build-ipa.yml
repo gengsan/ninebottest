@@ -90,12 +90,11 @@ jobs:
       - name: DIAG commit error into message
         if: failure()
         run: |
-          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          ERR=$(grep 'error:' build/xcodebuild.log 2>/dev/null | head -8 | tr '\n' ' ' | cut -c1-1400)
-          git commit --allow-empty -m "DIAG: ${ERR:-build failed, no error line}"
-          git push origin HEAD:main
+          ERR=$(tail -40 build/xcodebuild.log 2>/dev/null | tr '\n' ' ' | cut -c1-1800)
+          git commit --allow-empty -m "DIAG: ${ERR:-no log}"
+          git push origin HEAD:main || true
 
       - name: Pack IPA
         run: |
