@@ -40,6 +40,12 @@ final class DashboardController: ObservableObject {
     @Published var pairingPrompt: PairingUserPrompt?
     @Published var navDestination: String = ""
     @Published var demoMode: Bool = false
+    /// v1.2.10/b55：被动抓包模式——连接车机后只订阅 notify 不发任何帧，
+    /// 用于在用户打开九号官方 App 操作时记录车机返回的真实帧（应答方向），
+    /// 供离线校准 2024 款的协议格式（V3/老协议判定、密钥派生试解）。
+    @Published var sniffMode: Bool = false {
+        didSet { UserDefaults.standard.set(sniffMode, forKey: "sniffMode") }
+    }
     @Published var navHUD: NavigationHUDState? {
         didSet { refreshNavHUD() }
     }
@@ -126,6 +132,7 @@ final class DashboardController: ObservableObject {
             log("检测到历史空凭证（SN/appEnc 未填），已忽略：请到设置页填入真凭证")
         }
         amapKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
+        sniffMode = UserDefaults.standard.bool(forKey: "sniffMode")
         navSimpleModeEnabled = UserDefaults.standard.bool(forKey: "navSimpleModeEnabled")
         if let raw = UserDefaults.standard.string(forKey: "dashboardDensity"),
            let saved = DashboardDensity(rawValue: raw) { dashboardDensity = saved }
@@ -758,6 +765,13 @@ final class DashboardController: ObservableObject {
         // 同步给远程日志上传器（电脑浏览器可实时查看）
         uploader.enqueue(message)
     }
+
+    /// v1.2.10/b55：抓包用本地毫秒时间戳，便于与九号 App 操作时序对齐。
+    private static func sniffTimestamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f.string(from: Date())
+    }
 }
 
 // MARK: - BLETransportDelegate
@@ -776,6 +790,16 @@ extension DashboardController: BLETransportDelegate {
 
             // v1.1.7：用 loadValid() 而非 load()。历史空凭证记录（SN/appEnc 都空）
             // 必须视为无凭证，否则会拿空 key 跑完 A~E、跳过自动发现。
+            if sniffMode {
+                // v1.2.10/b55：抓包模式——只订阅 notify，不发任何帧（不握手/不配对），
+                // 让九号官方 App 与车机建立它自己的会话，我们原样记录车机返回的所有帧。
+                awaitingCredentialDiscovery = false
+                session = nil
+                pairing = nil
+                connectionState = .ready
+                log("抓包模式已连接车机：仅监听不发送任何帧。请立即打开九号官方 App 连接车辆并进入仪表/车辆页，车机返回的每一帧都会被本软件记录上传（原样密文，用于协议校准）。")
+                return
+            }
             if let creds = KeychainCredentialStore.loadValid() {
                 awaitingCredentialDiscovery = false
                 // v1.2.4：改走老协议重连（V3 0x6005 实车零应答）。
@@ -806,6 +830,14 @@ extension DashboardController: BLETransportDelegate {
 
     func transport(_ transport: CoreBluetoothTransport, didReceiveData data: Data) {
         rxChunkCount += 1
+        if sniffMode {
+            // v1.2.10/b55：抓包模式——每条通知原样记录（完整 hex + 本地毫秒时间戳），
+            // 不进任何解析/累帧，保证抓到的 wire 与车机发出的字节序完全一致。
+            let hex = data.map { String(format: "%02X", $0) }.joined(separator: " ")
+            let ts = Self.sniffTimestamp()
+            log("抓包 RX#\(rxChunkCount) \(data.count)B @\(ts): \(hex)")
+            return
+        }
         if rxChunkCount <= 3 || probeActive {
             let hex = data.prefix(28).map { String(format: "%02X", $0) }.joined(separator: " ")
             log("RX#\(rxChunkCount) \(data.count)B: \(hex)")

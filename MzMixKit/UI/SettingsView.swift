@@ -93,6 +93,15 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                // v1.2.10/b55：被动抓包模式（协议校准专用）
+                Section("抓包模式（协议校准专用）") {
+                    Toggle("被动抓包（配合九号官方 App）", isOn: Binding(
+                        get: { controller.sniffMode },
+                        set: { controller.sniffMode = $0 }))
+                    Text("开启后本软件连接车机只监听不发送任何帧。操作顺序：① 本软件连接车机 → ② 立即打开九号官方 App 连接车辆并进入车辆页操作 → ③ 本软件自动记录车机返回的每一帧并上传。抓到的数据用于校准 2024 款遥测协议。切换开关后需断开重连才生效。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Section("TFT 投屏到车机（实验性）") {
                     HStack {
                         Text("状态").foregroundStyle(.secondary)
