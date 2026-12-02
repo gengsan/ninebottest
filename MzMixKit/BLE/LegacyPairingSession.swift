@@ -221,6 +221,21 @@ final class LegacyNbCrypto {
 final class LegacyPairingSession {
     enum Phase: String {
         case idle, initial, registering, confirming, done, failed
+        /// v1.2.4：配对成功后不销毁会话，用同一条 k1 加密链继续读寄存器。
+        case telemetry
+    }
+
+    /// v1.2.4 老协议遥测读规格。b48 实证：5D 01 用 k1=sha1(name, bleKey) 解密，
+    /// 参考实现 transport.py 在 5D 01 路径同样不切 k2，故遥测继续用当前 crypto。
+    /// 寄存器号来自参考实现真车验证表：Ctrl 0x65 平均速度（x0.1），BMS 0x32 电量%、0x34 电压（x0.01）。
+    struct LegacyReadSpec {
+        let field: NinebotTelemetryField
+        let register: UInt8
+        let length: UInt8
+        let scale: Double
+        /// 目标设备候选：参考实现用 PC(3D)→ES_CONTROL(20)/ES_BATT(22)，
+        /// 本车 INIT 实证 BLE 模块自报 04，故 04 也列入候选，逐个试到 READ_ACK 为止。
+        let targets: [UInt8]
     }
 
     struct Result {
@@ -236,8 +251,27 @@ final class LegacyPairingSession {
     var onFailure: (() -> Void)?
     /// v1.2.2：阶段变化回调，供 UI 在「需要按一次车机电源键」的准确时机弹出明确提示。
     var onPhaseChange: ((Phase) -> Void)?
+    /// v1.2.4：老协议 READ_ACK 明文回调 (board, register, data)，供探测日志与写回读验证。
+    var onPlainText: ((UInt8, UInt8, [UInt8]) -> Void)?
+    /// v1.2.4：老协议遥测字段更新，直接喂给 DashboardController.apply()。
+    var onTelemetry: (([TelemetryFieldUpdate]) -> Void)?
 
     private(set) var phase: Phase = .idle
+    /// INIT 命中寻址的 source（本车实证 0x3E），READ 帧沿用同一 source。
+    private var pairedSource: UInt8 = 0x3E
+    /// 遥测轮询规格与进度。
+    private static let telemetrySpecs: [LegacyReadSpec] = [
+        LegacyReadSpec(field: .speedKmh, register: 0x65, length: 2, scale: 0.1,
+                       targets: [0x20, 0x04, 0x21]),
+        LegacyReadSpec(field: .batteryPercent, register: 0x32, length: 2, scale: 1,
+                       targets: [0x22, 0x04, 0x20]),
+        LegacyReadSpec(field: .busVoltage, register: 0x34, length: 2, scale: 0.01,
+                       targets: [0x22, 0x04, 0x20]),
+    ]
+    private var telemetryIndex = 0
+    /// 每个寄存器已确认命中的目标板（命中后锁定，不再轮询）。
+    private var targetHits: [UInt8: UInt8] = [:]
+    private var targetProbeIndex: [UInt8: Int] = [:]
     private var crypto = LegacyNbCrypto()
     private var rxBuffer: [UInt8] = []
     private var appKey: [UInt8] = []
@@ -270,24 +304,41 @@ final class LegacyPairingSession {
     private var registrationSend5D = false
 
     /// 用户接受一次按键：注册阶段每 1 秒发一组注册帧，按键后车机回 5C 01。
-    func start(deviceName: String) {
+    /// v1.2.4：`storedAppKeyHex` 非空时（重连，车机已记住 key）复用它，跳过注册直接进遥测；
+    /// 为空时（首次）生成新 appKey 走三段式注册。两种情况都走 INIT 拿当次会话 bleKey。
+    func start(deviceName: String, storedAppKeyHex: String? = nil) {
         stop()
         self.deviceName = deviceName
-        self.appKey = Self.randomBytes(16)
+        if let hex = storedAppKeyHex, let key = Self.bytes(fromHex: hex), key.count == 16 {
+            self.appKey = key
+            self.reuseStoredKey = true
+        } else {
+            self.appKey = Self.randomBytes(16)
+            self.reuseStoredKey = false
+        }
         self.serial = []
         self.bleKey = []
         self.registerTicks = 0
         self.activeVariant = 0
         self.registrationSend5D = false
+        self.telemetryIndex = 0
+        self.targetHits.removeAll()
+        self.targetProbeIndex.removeAll()
         setPhase(.initial)
         self.rxBuffer.removeAll()
         crypto = LegacyNbCrypto()
         crypto.setName(deviceName)
 
-        log("自动配对启动：设备 \(deviceName) · 已生成 16B appKey；INIT 寻址轮询 \(Self.addressVariants.count) 种（首轮 \(Self.addressVariants[0].label)）")
+        if reuseStoredKey {
+            log("老协议重连启动：设备 \(deviceName) · 复用 Keychain 已存 appKey（车机已记住，免按键）；INIT 取当次 bleKey")
+        } else {
+            log("自动配对启动：设备 \(deviceName) · 已生成 16B appKey；INIT 寻址轮询 \(Self.addressVariants.count) 种（首轮 \(Self.addressVariants[0].label)）")
+        }
         sendInit()
         scheduleTick()
     }
+
+    private var reuseStoredKey = false
 
     /// 用当前寻址变体发 INIT（首帧，it=0 走固定 FW_DATA 密钥流）。
     private func sendInit() {
@@ -327,7 +378,8 @@ final class LegacyPairingSession {
                 log("配对 RX 解密后非 5AA5 包：plain=\(plainGuess.isEmpty ? "(空)" : Self.hex(plainGuess))")
                 continue
             }
-            log("配对 RX：src=\(String(format: "%02X", packet.source)) dst=\(String(format: "%02X", packet.target)) cmd=\(String(format: "%02X", packet.command)) idx=\(packet.index) data=\(packet.data.count)B plain=\(Self.hex(plain))")
+            let tag = phase == .telemetry ? "遥测 RX" : "配对 RX"
+            log("\(tag)：src=\(String(format: "%02X", packet.source)) dst=\(String(format: "%02X", packet.target)) cmd=\(String(format: "%02X", packet.command)) idx=\(packet.index) data=\(packet.data.count)B plain=\(Self.hex(plain))")
             handle(packet)
         }
     }
@@ -346,8 +398,24 @@ final class LegacyPairingSession {
             bleKey = Array(packet.data[0..<16])
             serial = Array(packet.data[16...])
             crypto.setBleData(bleKey)
+            pairedSource = Self.addressVariants[activeVariant].source
             let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
             log("INIT 成功（命中寻址 \(Self.addressVariants[activeVariant].label)）：bleKey=\(Self.mask(Self.hex(bleKey)))，车机 SN=\(sn.isEmpty ? "(空)" : sn)（INIT idx=\(packet.index)）")
+
+            if reuseStoredKey {
+                // v1.2.4：车机已记住这把 appKey，INIT 拿到当次 bleKey 后直接沿用 k1 链读寄存器，
+                // 不再走 5C/5D 注册（无需按键）。首次配对 5D 01 实证用的也是 k1（sha1(name,bleKey)），
+                // 参考实现 transport.py 在 PAIR 01 路径同样不切 k2，故两条路径统一用 k1。
+                log("复用已存 appKey：沿用 k1 链直接进入老协议遥测（免按键、免重注册）")
+                let result = Result(serial: sn.isEmpty ? deviceName : sn,
+                                    bleKeyHex: Self.hex(bleKey),
+                                    appKeyHex: Self.hex(appKey),
+                                    registered: false)
+                onSuccess?(result)   // 回写当次新 bleKey 到 Keychain（不走 succeed()）
+                enterTelemetry(result: result)
+                return
+            }
+
             setPhase(.registering)
             registerTicks = 0
             // v1.2.1：传输层已改 0.15s 节流队列（不再瞬时连发打满缓冲），恢复请求-应答节奏：
@@ -373,8 +441,45 @@ final class LegacyPairingSession {
         case (0x5C, 0):
             log("5C 00：车机仍未记住这把 key（可能需要按一次电源键），继续注册…")
 
+        case (0x04, _):
+            // v1.2.4 READ_ACK：命中则锁定目标板、解出遥测字段。
+            guard phase == .telemetry else {
+                log("非遥测阶段收到 READ_ACK，忽略")
+                return
+            }
+            if let spec = Self.telemetrySpecs.first(where: { $0.register == packet.index }) {
+                if targetHits[packet.index] != packet.source {
+                    targetHits[packet.index] = packet.source
+                    log("遥测命中：寄0x\(Self.hex([packet.index])) 由板 0x\(Self.hex([packet.source])) 应答，已锁定该目标")
+                }
+                onPlainText?(packet.source, packet.index, packet.data)
+                let updates = Self.decode(packet: packet, spec: spec)
+                if updates.isEmpty {
+                    log("遥测 寄0x\(Self.hex([packet.index])) 解码失败：data \(packet.data.count)B 不足 \(spec.length)B")
+                } else {
+                    onTelemetry?(updates)
+                }
+            } else {
+                // 探测期其他寄存器的应答也回传给 controller 打日志（复用现有探测 UI）。
+                onPlainText?(packet.source, packet.index, packet.data)
+                log("遥测 READ_ACK 寄0x\(Self.hex([packet.index])) data=\(Self.hex(packet.data))（非轮询字段，仅记录）")
+            }
+
         default:
             log("配对 RX 未处理：cmd=\(String(format: "%02X", packet.command)) idx=\(packet.index)")
+        }
+    }
+
+    /// v1.2.4：把老协议 READ_ACK 明文解码成遥测字段。data 为小端整数，乘 scale 得工程值。
+    private static func decode(packet: LegacyPacket, spec: LegacyReadSpec) -> [TelemetryFieldUpdate] {
+        guard packet.data.count >= Int(spec.length) else { return [] }
+        let raw = packet.data.enumerated().reduce(0) { $0 + Int($1.element) << (8 * $1.offset) }
+        let value = Double(raw) * spec.scale
+        switch spec.field {
+        case .speedKmh: return [.speedKmh(value)]
+        case .batteryPercent: return [.batteryPercent(Int(value.rounded()))]
+        case .busVoltage: return [.voltage(value)]
+        default: return []
         }
     }
 
@@ -432,13 +537,46 @@ final class LegacyPairingSession {
     }
 
     private func succeed() {
-        stop()
-        setPhase(.done)
         let sn = String(decoding: serial.filter { $0 != 0 }, as: UTF8.self)
-        onSuccess?(Result(serial: sn.isEmpty ? deviceName : sn,
-                          bleKeyHex: Self.hex(bleKey),
-                          appKeyHex: Self.hex(appKey),
-                          registered: true))
+        let result = Result(serial: sn.isEmpty ? deviceName : sn,
+                            bleKeyHex: Self.hex(bleKey),
+                            appKeyHex: Self.hex(appKey),
+                            registered: true)
+        onSuccess?(result)
+        // v1.2.4：配对成功后不销毁会话——同一 crypto（k1 链）继续读寄存器。
+        enterTelemetry(result: result)
+    }
+
+    /// v1.2.4：进入老协议遥测。沿用当前 crypto 的 k1 加密链与配对命中的 source 寻址，
+    /// 由 controller 的 tick 驱动 nextRead() 逐字段读寄存器；READ_ACK 在 feed() 里解码。
+    private func enterTelemetry(result: Result) {
+        stop()   // 停掉注册/INIT 的 1s tick；遥测读由 controller 的 0.1s tick 驱动
+        setPhase(.done)
+        setPhase(.telemetry)
+        log("老协议遥测链路就绪：k1=sha1(name,bleKey) · source=0x\(Self.hex([pairedSource])) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
+    }
+
+    /// 构建下一条老协议 READ 请求，交给传输层发送。每次只发一条，读到应答后再切下一个字段。
+    func nextRead() -> [UInt8]? {
+        guard phase == .telemetry, !telemetrySpecs.isEmpty else { return nil }
+        let spec = telemetrySpecs[telemetryIndex % telemetrySpecs.count]
+        telemetryIndex += 1
+        let target = resolvedTarget(for: spec)
+        let packet = LegacyPacket(source: pairedSource, target: target,
+                                  command: 0x01, index: spec.register,
+                                  data: [spec.length])
+        let wire = crypto.encrypt(packet.packed())
+        let tail = wire.suffix(6).map { String(format: "%02X", $0) }.joined()
+        log("遥测 TX：READ 寄0x\(Self.hex([spec.register])) → 目标0x\(Self.hex([target])) it=\(crypto.it) \(wire.count)B 尾[\(tail)]")
+        return wire
+    }
+
+    /// 目标板解析：命中过的锁定，未命中的按候选轮询（每轮 +1）。
+    private func resolvedTarget(for spec: LegacyReadSpec) -> UInt8 {
+        if let hit = targetHits[spec.register] { return hit }
+        let idx = targetProbeIndex[spec.register] ?? 0
+        targetProbeIndex[spec.register] = idx + 1
+        return spec.targets[idx % spec.targets.count]
     }
 
     private func fail() {
@@ -471,6 +609,26 @@ final class LegacyPairingSession {
 
     private static func hex(_ bytes: [UInt8]) -> String {
         bytes.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// hex 字符串转字节（奇数长度/非 hex 字符返回 nil）。用于重连复用 Keychain 的 appKey。
+    private static func bytes(fromHex s: String) -> [UInt8]? {
+        guard s.count % 2 == 0 else { return nil }
+        var out: [UInt8] = []
+        var iter = s.makeIterator()
+        while let hi = iter.next(), let lo = iter.next() {
+            guard let h = hexVal(hi), let l = hexVal(lo) else { return nil }
+            out.append((h << 4) | l)
+        }
+        return out
+    }
+
+    private static func hexVal(_ c: Character) -> UInt8? {
+        guard let v = c.unicodeScalars.first?.value else { return nil }
+        if v >= 48 && v <= 57 { return UInt8(v - 48) }        // 0-9
+        if v >= 97 && v <= 102 { return UInt8(v - 87) }       // a-f
+        if v >= 65 && v <= 70 { return UInt8(v - 55) }        // A-F
+        return nil
     }
 
     private static func mask(_ s: String) -> String {

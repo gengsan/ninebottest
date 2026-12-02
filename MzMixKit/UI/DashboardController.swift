@@ -283,6 +283,59 @@ final class DashboardController: ObservableObject {
         s.startHandshake()
     }
 
+    // MARK: - 老协议重连（v1.2.4，不再走 V3 0x6005）
+
+    /// 有有效凭证时走老协议：INIT 取当次 bleKey → 沿用 k1 链直接读寄存器。
+    /// V3 0x6005 路径实车全程零应答（无实证），已被本路径取代。
+    private func startLegacyReconnect(credentials creds: NinebotBLECredentials) {
+        let name = transport.connectedDeviceName ?? creds.deviceName
+        let p = LegacyPairingSession()
+        p.eventLog = { [weak self] message in
+            Task { @MainActor in self?.log(message) }
+        }
+        p.onPhaseChange = { [weak self] phase in
+            guard let self else { return }
+            if phase == .telemetry {
+                self.pairingPrompt = nil
+                self.connectionState = .ready
+                self.startPolling()
+                self.snapshot.bleConnected = true
+                self.log("老协议重连成功，开始遥测轮询")
+            }
+        }
+        p.onPlainText = { [weak self] board, register, data in
+            Task { @MainActor in self?.handlePlainText(board, register, data) }
+        }
+        p.onTelemetry = { [weak self] updates in
+            Task { @MainActor in self?.apply(updates) }
+        }
+        p.onSendFrame = { [weak self] bytes in
+            self?.transport.send(bytes)
+        }
+        p.onSuccess = { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                // 当次 bleKey 刷新（会话密钥每次 INIT 都变），回写 Keychain 供下次复用。
+                let updated = NinebotBLECredentials(
+                    deviceName: name, appEncInput: result.appKeyHex,
+                    serialNumber: result.serial, scooterKey: result.bleKeyHex)
+                KeychainCredentialStore.save(updated)
+                self.log("老协议重连：当次 bleKey 已刷新并写回 Keychain")
+            }
+        }
+        p.onFailure = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.log("老协议重连失败：INIT 无应答，请点亮仪表后重连或设置页重新自动配对")
+            }
+        }
+        pairing = p
+        session = nil
+        connectionState = .handshaking
+        log("老协议重连：复用已存 appKey + SN \(creds.serialNumber)，INIT 取当次 bleKey 后直接读寄存器（免 V3 握手）")
+        p.start(deviceName: name, storedAppKeyHex: creds.appEncInput)
+    }
+
     // MARK: - 自动配对（v1.1.8，凭证全自动获取）
 
     /// 无凭证时启动老协议配对：软件自生成 appKey → 车机记住 → 存 Keychain。
@@ -344,10 +397,24 @@ final class DashboardController: ObservableObject {
                     title: "自动配对未完成",
                     detail: "请按一次车机电源键点亮仪表后，点「重试」或在设置页重新自动配对。日志已上传供分析。",
                     tone: .error)
+            case .telemetry:
+                // v1.2.4：配对成功后进入老协议遥测，提示收起并立刻开始轮询。
+                self.pairingPrompt = nil
+                self.connectionState = .ready
+                self.startPolling()
+                self.snapshot.bleConnected = true
+                self.log("自动配对成功，老协议遥测链路就绪，开始逐字段读寄存器")
             }
         }
         p.onSendFrame = { [weak self] bytes in
             self?.transport.send(bytes)
+        }
+        // v1.2.4：老协议 READ_ACK 明文 → 探测日志；遥测字段 → 直接喂给 apply()。
+        p.onPlainText = { [weak self] board, register, data in
+            Task { @MainActor in self?.handlePlainText(board, register, data) }
+        }
+        p.onTelemetry = { [weak self] updates in
+            Task { @MainActor in self?.apply(updates) }
         }
         p.onFailure = { [weak self] in
             Task { @MainActor in
@@ -361,7 +428,7 @@ final class DashboardController: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 // 车机已记住我们生成的 appKey：以 appKey 作为 appEnc 存 Keychain，
-                // SN 用 INIT 回包解出的真实值，下次连接直接握手，不再配对。
+                // SN 用 INIT 回包解出的真实值，下次连接直接复用，不再配对。
                 let creds = NinebotBLECredentials(
                     deviceName: name,
                     appEncInput: result.appKeyHex,
@@ -369,10 +436,9 @@ final class DashboardController: ObservableObject {
                     scooterKey: result.bleKeyHex)
                 KeychainCredentialStore.save(creds)
                 self.log("凭证已自动获取并写入 Keychain（用户无需导出）：SN=\(result.serial) · appKey=\(Self.maskHex(result.appKeyHex)) · bleKey=\(Self.maskHex(result.bleKeyHex))")
-                self.pairing = nil
+                // v1.2.4：不再切 V3 会话（0x6005 实车零应答），保留老协议会话继续读寄存器。
                 self.transport.txDiagnostics = false
                 self.awaitingCredentialDiscovery = false
-                self.startSessionWithStoredCredentials()
             }
         }
         pairing = p
@@ -511,9 +577,17 @@ final class DashboardController: ObservableObject {
             snapshot.tripDurationSec += 0.1
         }
         guard connectionState == .ready else { return }
-        guard let session, session.isReady else { return }
         guard heartbeat.shouldSend(rttMs: nil) else { return }
 
+        // v1.2.4：老协议遥测优先——配对/重连成功后用同一 k1 链逐字段读寄存器。
+        if let pairing, pairing.phase == .telemetry {
+            if let request = pairing.nextRead() {
+                transport.send(request)
+            }
+            return
+        }
+
+        guard let session, session.isReady else { return }
         // 探测队列优先：只读扫描候选寄存器
         if !probeQueue.isEmpty {
             let (board, register) = probeQueue.removeFirst()
@@ -646,8 +720,9 @@ extension DashboardController: BLETransportDelegate {
             // 必须视为无凭证，否则会拿空 key 跑完 A~E、跳过自动发现。
             if let creds = KeychainCredentialStore.loadValid() {
                 awaitingCredentialDiscovery = false
-                startSessionWithStoredCredentials()
-                log("GATT 已连接（特征值就绪），读到有效凭证，开始 V3 握手 [\(creds.fingerprint)]")
+                // v1.2.4：改走老协议重连（V3 0x6005 实车零应答）。
+                startLegacyReconnect(credentials: creds)
+                log("GATT 已连接（特征值就绪），读到有效凭证，走老协议重连 [\(creds.fingerprint)]")
             } else {
                 // 无有效凭证（含空凭证坏记录）：v1.1.8 先走老协议自动配对，
                 // 软件自己生成 appKey 让车机记住，用户完全不用导出凭证。
@@ -665,6 +740,7 @@ extension DashboardController: BLETransportDelegate {
             pairingPrompt = nil
             stopPolling()
             session = nil
+            pairing = nil
             awaitingCredentialDiscovery = false
             snapshot.bleConnected = false
         }
@@ -678,7 +754,8 @@ extension DashboardController: BLETransportDelegate {
         }
         // v1.1.8：配对期间车机回的是老协议加密帧，交给配对会话解密切帧，
         // 不走 V3 FrameAccumulator（帧长公式虽同为 len+13，尾部结构不同）。
-        if let pairing, pairing.phase != .done && pairing.phase != .failed {
+        // v1.2.4：遥测阶段（.telemetry）老协议 READ_ACK 也走这里，不再进 V3。
+        if let pairing, pairing.phase != .failed {
             pairing.feed(Array(data))
             return
         }
