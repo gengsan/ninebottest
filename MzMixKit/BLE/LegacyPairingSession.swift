@@ -84,17 +84,37 @@ final class LegacyNbCrypto {
         if let ble = bleData { sha1Key = Self.sha1Key(app, ble) }
     }
 
-    /// v1.2.7：用「另一把」k2 临时密钥解同一帧，不改变对象当前 sha1Key/it/密钥链状态。
-    /// 用于确认帧 k1/k2 双试：先用当前 k1 解，若非合法包再用 k2 试解。
+    /// v1.2.7：用「另一把」密钥临时解同一帧，不改变对象当前 sha1Key/it/密钥链状态。
+    /// 用于确认帧 k1/k2 双试：先用当前链解，若非合法包再用另一把试解。
+    /// b56：app 传 nil 表示 k1=sha1(name,ble)，传 appKey 表示 k2=sha1(app,ble)——双向双试用。
     /// aesData 只依赖 counter + ble 前 8B（与 key 无关），故两把密钥共用同一 aesData。
-    func decryptWithKey(_ wire: [UInt8], app: [UInt8]) -> [UInt8]? {
+    func decryptWithKey(_ wire: [UInt8], app: [UInt8]?) -> [UInt8]? {
         guard let ble = bleData, wire.count >= 9 else { return nil }
         let savedIt = it
         it = (UInt32(wire[wire.count - 2]) << 8) | UInt32(wire[wire.count - 1])
         let aes = genAesData()
         it = savedIt
-        let key = Self.sha1Key(app, ble)
+        let key = app != nil ? Self.sha1Key(app!, ble) : Self.sha1Key(name, ble)
         return Self.decryptWire(wire, key: key, aesData: aes)
+    }
+
+    /// b56：用指定密钥链加密一帧（不改变全局 sha1Key），共享同一 counter 链。
+    /// app 传 nil 用 k1=sha1(name,ble)，传 appKey 用 k2=sha1(app,ble)。仅用于遥测/扫描（bleData 已就绪）。
+    func encryptWithChain(_ frame: [UInt8], app: [UInt8]?) -> [UInt8]? {
+        guard let ble = bleData, frame.count >= 3 else { return nil }
+        let key = app != nil ? Self.sha1Key(app!, ble) : Self.sha1Key(name, ble)
+        it += 1
+        var aes = genAesData()
+        let payload = Array(frame.dropFirst(3))
+        let enc = Self.cryptoNext(payload, key: key, aesData: aes)
+        var result = Array(frame.prefix(3)) + enc
+        var crcAes = aes
+        crcAes[0] = 0x59
+        crcAes[15] = UInt8(payload.count & 0xFF)
+        let crc = Self.crcNext(frame, key: key, aesData: &crcAes)
+        result += Array(crc.prefix(4))
+        result += [UInt8((it & 0xFF00) >> 8), UInt8(it & 0x00FF)]
+        return result
     }
 
     private func genAesData() -> [UInt8] {
@@ -422,18 +442,23 @@ final class LegacyPairingSession {
             var plain = crypto.decrypt(wire)
             var packet = plain.flatMap { LegacyPacket.parse($0) }
 
-            // v1.2.7：确认帧 k1/k2 双试。
-            // 车机落表后重连会在 PING 01 后切 k2=sha1(appKey,ble)，随后的 5D01/ACK 用 k2 加密；
-            // 若仍用 k1 解，magic 头（明文）仍是 5AA5，但 payload 解成乱码（如 src=4A dst=DF cmd=BA）。
-            // 判据：k1 解出的包 cmd/src/dst 不属于已知合法值时，用已存 appKey 以 k2 试解；
-            // 命中合法包则全局 setAppData 切到 k2，后续 READ/ACK 全部走 k2。
-            if !LegacyPacket.isPlausible(packet), !appKey.isEmpty, !bleKey.isEmpty, !crypto.usingAppKeyChain {
-                if let p2 = crypto.decryptWithKey(wire, app: appKey), let packet2 = LegacyPacket.parse(p2),
+            // v1.2.7：确认帧 k1/k2 双试。b56 升级为对称双试：
+            // 车机落表后可能切 k2=sha1(appKey,ble)（官方 App 全程 k2，b55 抓包实证），
+            // 也可能在扫描双链期对 k1 帧回 k1 ACK。判据：当前链解出的包 cmd/src/dst
+            // 不属于已知合法值时，用「另一把」密钥试解；命中合法包则全局切换到命中链。
+            if !LegacyPacket.isPlausible(packet), !appKey.isEmpty, !bleKey.isEmpty {
+                let altApp: [UInt8]? = crypto.usingAppKeyChain ? nil : appKey
+                if let p2 = crypto.decryptWithKey(wire, app: altApp), let packet2 = LegacyPacket.parse(p2),
                    LegacyPacket.isPlausible(packet2) {
                     plain = p2
                     packet = packet2
-                    crypto.setAppData(appKey)
-                    log("k1 解出乱码，k2 试解命中：车机已切 sha1(appKey,ble) 密钥链，全局切换到 k2")
+                    if let a = altApp {
+                        crypto.setAppData(a)
+                        log("当前链解出乱码，k2 试解命中：车机已切 sha1(appKey,ble) 密钥链，全局切换到 k2")
+                    } else {
+                        crypto.setBleData(bleKey)
+                        log("k2 解出乱码，k1 试解命中：车机此帧用 k1=sha1(name,ble) 加密，全局切回 k1")
+                    }
                 }
             }
 
@@ -495,6 +520,13 @@ final class LegacyPairingSession {
 
         case (0x5D, 1):
             log("5D 01：配对落表完成，凭证已由车机记住，下次连接可直接复用")
+            // b56 根因修复：此前只有 5C 01 分支才 setAppData 切 k2，但已配对重连时车机跳过
+            // 5C01 直接回 5D01（b55 日志实证），导致遥测 READ 仍用 k1 加密；而车机落表后只认
+            // k2=sha1(appKey,ble)（官方 App 全程 k2，b55 抓包实证）→ READ 全部被静默丢弃。
+            if !appKey.isEmpty, !crypto.usingAppKeyChain {
+                crypto.setAppData(appKey)
+                log("落表后切换 k2=sha1(appKey,ble)：遥测 READ/后续帧全部改用 appKey 链")
+            }
             succeed()
 
         case (0x5C, 0):
@@ -633,11 +665,12 @@ final class LegacyPairingSession {
         stop()   // 停掉注册/INIT 的 1s tick；遥测读由 controller 的 0.1s tick 驱动
         setPhase(.done)
         setPhase(.telemetry)
-        log("老协议遥测链路就绪：k1=sha1(name,bleKey) · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
+        log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
-    /// v1.2.9/b54：启动目标板扫描，返回 8 组 READ 帧供 controller 一次性连续入队。
-    /// 固定寄存器 0x65（速度），把 source∈{3E,3D} × target∈{04,20,21,22} 全部组合发一遍。
+    /// v1.2.9/b54：启动目标板扫描，返回 READ 帧供 controller 一次性连续入队。
+    /// b56：8 组寻址（source∈{3E,3D} × target∈{04,20,21,22}）× k2/k1 双密钥链 = 16 帧。
+    /// 每组先发当前链一帧（5D01 后应为 k2），再发另一链一帧，任一链 ACK 命中即锁定。
     func startTargetScan() -> [[UInt8]] {
         guard phase == .telemetry else { return [] }
         scanPending = []
@@ -648,24 +681,33 @@ final class LegacyPairingSession {
         }
         scanSentCount = 0
         scanActive = true
-        log("目标板扫描启动：寄0x\(Self.hexByte(scanRegister)) × \(scanPending.count) 组合（source \(scanSources.map { "0x"+Self.hexByte($0) }.joined(separator: "/")) × target \(scanTargets.map { "0x"+Self.hexByte($0) }.joined(separator: "/"))），连续发完看哪组回 cmd=04")
+        let total = scanPending.count * 2
+        log("目标板扫描启动（b56 双密钥链）：寄0x\(Self.hexByte(scanRegister)) × \(scanPending.count) 组合 × k2/k1 两链 = \(total) 帧，连续发完看哪组回 cmd=04")
         var frames: [[UInt8]] = []
         for pair in scanPending {
             let packet = LegacyPacket(source: pair.source, target: pair.target,
                                       command: 0x01, index: scanRegister,
-                                      data: [2])
-            let wire = crypto.encrypt(packet.packed())
-            log("扫描 TX #\(scanSentCount + 1)/\(scanPending.count)：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire))")
-            frames.append(wire)
+                                      data: [2]).packed()
+            // 当前链（5D01 后已 setAppData，应为 k2）
+            let wire1 = crypto.encrypt(packet)
+            log("扫描 TX #\(scanSentCount + 1)/\(total) [\(crypto.usingAppKeyChain ? "k2 appKey" : "k1 name")]：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire1))")
+            frames.append(wire1)
             scanSentCount += 1
+            // 另一链
+            let altApp: [UInt8]? = crypto.usingAppKeyChain ? nil : appKey
+            if let wire2 = crypto.encryptWithChain(packet, app: altApp) {
+                log("扫描 TX #\(scanSentCount + 1)/\(total) [\(altApp == nil ? "k1 name" : "k2 appKey")]：source=0x\(Self.hexByte(pair.source)) → 目标0x\(Self.hexByte(pair.target)) 寄0x\(Self.hexByte(scanRegister)) it=\(crypto.it) wire=\(Self.hex(wire2))")
+                frames.append(wire2)
+                scanSentCount += 1
+            }
         }
-        // 兜底：8 组发出后 12s 无任何 ACK 则自动结束扫描，恢复常规轮询（不永久停摆）。
+        // 兜底：全部帧发出后 12s 无任何 ACK 则自动结束扫描，恢复常规轮询（不永久停摆）。
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 12_000_000_000)
             guard let self, self.scanActive else { return }
             self.scanActive = false
             self.scanPending = []
-            self.log("目标板扫描 12s 无应答，恢复常规轮询（source/target 保持现状）")
+            self.log("目标板扫描 12s 无应答，恢复常规轮询（source/target/密钥链保持现状）")
         }
         return frames
     }

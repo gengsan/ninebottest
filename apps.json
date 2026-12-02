@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.2.11",
+          "build": 56,
+          "date": "2026-12-02T13:20:00Z",
+          "size": 1278689,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "遥测零应答根因修复：5D01 落表后切换 k2=sha1(appKey,ble) 密钥链（官方 App 全程 k2，b55 抓包实证），目标板扫描升级为 k2/k1 双链 16 帧（8 组寻址 × 2 链），任一链命中即锁定并自适应切换；RX 解密双试改为对称（k1↔k2 双向）。",
+          "minOSVersion": "16.0",
+          "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
+        },
+        {
           "version": "1.2.10",
           "build": 55,
           "date": "2026-12-02T12:30:28Z",
