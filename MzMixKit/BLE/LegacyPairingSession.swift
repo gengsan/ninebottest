@@ -2,7 +2,7 @@ import Foundation
 import CommonCrypto
 import Security
 
-// MARK: - 老协议（NinebotCrypto）自动配对会话
+// MARK: - 老协议（NinebotCrypto）自动配对会话 // b57 (v1.2.12)
 //
 // 目标：凭证不再依赖用户从官方 App 导出。App 自己生成 16B appKey，
 // 走车机三段式注册 0x5B(INIT) → 0x5C(PING+appKey) → 0x5D(PAIR+SN)，
