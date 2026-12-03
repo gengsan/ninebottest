@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.2.17",
+          "build": 62,
+          "date": "2026-12-03T00:25:06Z",
+          "size": 1280120,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "请求格式探针：b61 九个变体在 -33~-37 dBm 强信号、每连接单帧、20s 长等待下仍零 ACK，且发现 forceCounter 被 encrypt 内部 +1 吃掉（声称 it=3 实发 it=4）。b62 回滚 b56 的 5D01 后强制切 k2（车机 5D01 由 k1 解开，应全程 k1），删除 forceCounter 恢复自然 counter（5D01 it=2 → 下一帧 it=3），并把探针变体改为请求格式维度（cmd 01/02/03/04、index 1B/2B、data 段长度），继续单帧长等待 + 自动重连。",
+          "minOSVersion": "16.0",
+          "sha256": "fc5cd5ac5afef77a53eee5c55f54607c4d70f7b6114daa713d95a495f674e2c7"
+        },
+        {
           "version": "1.2.16",
           "build": 61,
           "date": "2026-12-02T23:17:17Z",

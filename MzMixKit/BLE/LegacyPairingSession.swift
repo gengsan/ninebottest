@@ -515,13 +515,11 @@ final class LegacyPairingSession {
 
         case (0x5D, 1):
             log("5D 01：配对落表完成，凭证已由车机记住，下次连接可直接复用")
-            // b56 根因修复：此前只有 5C 01 分支才 setAppData 切 k2，但已配对重连时车机跳过
-            // 5C01 直接回 5D01（b55 日志实证），导致遥测 READ 仍用 k1 加密；而车机落表后只认
-            // k2=sha1(appKey,ble)（官方 App 全程 k2，b55 抓包实证）→ READ 全部被静默丢弃。
-            if !appKey.isEmpty, !crypto.usingAppKeyChain {
-                crypto.setAppData(appKey)
-                log("落表后切换 k2=sha1(appKey,ble)：遥测 READ/后续帧全部改用 appKey 链")
-            }
+            // b62 回滚 b56 的「落表后强制切 k2」：b60/b61 日志实证 5D 01 明文由 k1 直接解开，
+            // 且没有触发 k2 试解命中——说明免按键重连时车机跳过 5C 01，根本没有切到 k2。
+            // 参考实现 transport.py 同样只在 PING(5C 01) 分支 set_app_data，PAIR(5D 01) 不切。
+            // 我们却用 k2 发 READ，与车机状态不一致（b58 的 k2 READ 断链由此解释）。
+            // 现在恢复全程 k1；若车机确实要求 k2，feed 的 k1/k2 双试仍会自动切换。
             succeed()
 
         case (0x5C, 0):
@@ -653,11 +651,9 @@ final class LegacyPairingSession {
         log("老协议遥测链路就绪：密钥链=\(crypto.usingAppKeyChain ? "k2=sha1(appKey,bleKey)" : "k1=sha1(name,bleKey)") · source=0x\(Self.hexByte(pairedSource)) · 开始逐字段读寄存器（0x65 速度 / 0x32 电量 / 0x34 电压）")
     }
 
-    /// b60 诊断：强制设置下一帧 counter（仅诊断用）。官方 App 请求 counter 为 3,5,7…（+2），
-    /// 我们的 crypto 默认每帧 +1（3,4,5…）与车机期望不符——b59 实锤第 2 帧 it=4 必断链。
-    func forceCounter(_ value: UInt32) {
-        crypto.it = value
-    }
+    // b62：删除 b60 的 forceCounter 诊断接口。encrypt() 内部它 += 1，强制值永远 off-by-one
+    // （声称 it=3 实际写出 it=4），b60/b61 的「奇数 counter」实验从未真正生效。
+    // 现在恢复自然递增：5D 01 确认帧 counter=2 → 下一帧 encrypt 自动 it=3，对齐官方首请求 counter。
 
     /// appKey 的可选视图（会话存的是非可选数组）。
     private var appKeyOptional: [UInt8]? { appKey.isEmpty ? nil : appKey }
@@ -689,13 +685,23 @@ final class LegacyPairingSession {
 
     /// 构建任意寄存器老协议 READ 请求（探测/写回读验证用）。
     /// source 沿用配对命中的板（本车 0x3E），target 直接取调用方给的板号，不走遥测候选轮询。
-    func buildRead(board: UInt8, register: UInt8, length: UInt8 = 2) -> [UInt8]? {
+    /// b62：新增请求格式维度——cmd 字、index 宽度（1B/2B）、data 段内容。
+    /// indexWide=true 时 index 字段写 0x00，寄存器号作为 data 首字节，形成 2B 索引 [00, reg]。
+    /// dataOverride 非 nil 时完全替换 data 段（否则默认 [length]，即标准 read_len）。
+    func buildRead(board: UInt8, register: UInt8, length: UInt8 = 2,
+                   command: UInt8 = 0x01, indexWide: Bool = false,
+                   dataOverride: [UInt8]? = nil) -> [UInt8]? {
         guard phase == .telemetry else { return nil }
+        var data = dataOverride ?? [length]
+        let indexByte: UInt8 = indexWide ? 0x00 : register
+        if indexWide { data = [register] + data }
         let packet = LegacyPacket(source: pairedSource, target: board,
-                                  command: 0x01, index: register,
-                                  data: [length])
-        let wire = crypto.encrypt(packet.packed())
-        log("探测/验证 TX：READ 板0x\(Self.hexByte(board)) 寄0x\(Self.hexByte(register)) it=\(crypto.it)")
+                                  command: command, index: indexByte,
+                                  data: data)
+        let plain = packet.packed()
+        let wire = crypto.encrypt(plain)
+        let idxDesc = indexWide ? "2B(00,\(Self.hexByte(register)))" : "1B(\(Self.hexByte(register)))"
+        log("探测/验证 TX：cmd=0x\(Self.hexByte(command)) 板0x\(Self.hexByte(board)) 寄0x\(Self.hexByte(register)) idx=\(idxDesc) data=\(data.isEmpty ? "(空)" : Self.hex(data)) it=\(crypto.it) \(wire.count)B wire=\(Self.hex(wire)) plain=\(Self.hex(plain))")
         return wire
     }
 
