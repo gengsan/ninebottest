@@ -160,7 +160,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     private func completePending(_ p: NBPending, frame: [UInt8]?) {
         if pending === p { pending = nil }
         p.timer?.invalidate()
-        p.continuation?.resume(returning: frame)
+        p.continuation?.resume(returning: frame ?? [])
         p.continuation = nil
     }
 
@@ -171,7 +171,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         p.continuation = nil
     }
 
-    private func sendRequest(_ plain: [UInt8], p: NBPending) throws {
+    private func sendRequest(_ plain: [UInt8], _ p: NBPending) throws {
         let ctr = try nextCounter()
         log("TX \(nbHex(plain)) (ctr=\(ctr))")
         writeWire(try enc.encryptFrame(counter: ctr, plain: plain))
@@ -186,25 +186,19 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         let plain: [UInt8] = [0x5A, 0xA5, 0x00, 0x3E, 0x04, 0x5B, 0x00]
         log("TX \(nbHex(plain)) (initial)")
         writeWire(try enc.encryptInitial(plain))
-        return try await withCheckedThrowingContinuation { cont in
-            p.continuation = cont
-            p.timer = Timer.scheduledTimer(withTimeInterval: Double(p.timeoutMs) / 1000, repeats: false) { [weak self] _ in
-                self?.failPending(p, message: "车辆响应超时（\(p.timeoutMs)ms）")
-            }
-        }.map { f -> NBIdentity in
-            let savedKey = f[6] != 0
-            let authParam = Array(f[7..<23])
-            let serialBytes = Array(f[23..<37])
-            let serial = String(bytes: serialBytes, encoding: .ascii)?
-                .replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespaces).uppercased() ?? ""
-            guard serial.range(of: "^[A-Z0-9]{14}$", options: .regularExpression) != nil else {
-                throw NBError.notAuthenticated("车辆未返回有效的 14 字节序列号：\(serial)")
-            }
-            let id = NBIdentity(savedKey: savedKey, authParam: authParam, serialBytes: serialBytes, serial: serial)
-            self.log("车辆身份 SN=\(serial) savedKey=\(savedKey) authParam=\(nbHex(authParam))")
-            DispatchQueue.main.async { self.identity = id }
-            return id
+        let f = try await awaitPending(p)
+        let savedKey = f[6] != 0
+        let authParam = Array(f[7..<23])
+        let serialBytes = Array(f[23..<37])
+        let serial = String(bytes: serialBytes, encoding: .ascii)?
+            .replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespaces).uppercased() ?? ""
+        guard serial.range(of: "^[A-Z0-9]{14}$", options: .regularExpression) != nil else {
+            throw NBError.notAuthenticated("车辆未返回有效的 14 字节序列号：\(serial)")
         }
+        let id = NBIdentity(savedKey: savedKey, authParam: authParam, serialBytes: serialBytes, serial: serial)
+        log("车辆身份 SN=\(serial) savedKey=\(savedKey) authParam=\(nbHex(authParam))")
+        DispatchQueue.main.async { self.identity = id }
+        return id
     }
 
     /// 认证：5D 00 + S/N，等待 5D 应答 status=1
@@ -333,7 +327,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     /// 限速快捷开关（nbdebug.js b93：写 DIS 0x93 两字节小端；0=不限速）
     func setSpeedLock(kmh: Int) async throws {
         let v = min(max(kmh, 0), 0xFFFF)
-        _ = try await writeRegister(board: NBConstants.disBoardId, register: 0x93,
+        _ = try await writeRegister(board: NBConstants.disBoardId, reg: 0x93,
                                     dataBytes: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)], timeoutMs: 4000)
         log("限速锁已写入 \(v == 0 ? "0（不限速）" : "\(v) km/h")")
     }
@@ -364,8 +358,8 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
 
     private func publish(_ field: String, _ value: Double?) {
         DispatchQueue.main.async {
-            if let v = value { self.tele[field] = v } else { self.tele[field] = nil }
-            if field == "speedKmh" { self.integrateTrip(speedKmh: v) }
+            self.tele[field] = value
+            if field == "speedKmh" { self.integrateTrip(speedKmh: value) }
         }
     }
 
