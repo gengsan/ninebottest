@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -19,13 +19,13 @@
     <key>UILaunchScreen</key>
     <dict/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>鐢ㄤ簬杩炴帴涔濆彿杞︽満銆佸厤纭瑙ｉ攣璇诲彇杞﹂€?鐢甸噺/鍔熺巼绛夐仴娴嬫暟鎹€?/string>
+    <string>用于连接九号车机、免确认解锁读取车速/电量/功率等遥测数据。</string>
     <key>NSBluetoothPeripheralUsageDescription</key>
-    <string>鐢ㄤ簬杩炴帴涔濆彿杞︽満璇诲彇浠〃鏁版嵁銆?/string>
+    <string>用于连接九号车机读取仪表数据。</string>
     <key>NSLocationWhenInUseUsageDescription</key>
-    <string>鐢ㄤ簬楠戣瀵艰埅瀹氫綅涓庨€熷害铻嶅悎銆?/string>
+    <string>用于骑行导航定位与速度融合。</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-    <string>鐢ㄤ簬閿佸睆鍚庢寔缁獞琛屽鑸笌浣嶇疆杩借釜銆?/string>
+    <string>用于锁屏后持续骑行导航与位置追踪。</string>
     <key>UIBackgroundModes</key>
     <array>
         <string>bluetooth-central</string>
@@ -41,4 +41,3 @@
     </array>
 </dict>
 </plist>
-
