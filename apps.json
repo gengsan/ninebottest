@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.3.0",
+          "build": 63,
+          "date": "2026-12-05T15:40:05Z",
+          "size": 0,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "NB 新协议直读（v1.3.0）：移植网页版已验证的 Encryption2 栈——独立 GATT 会话、身份读取、临时配对（按车机按键确认）/密钥登录、cmd 0x01 直读 DIS 板遥测；连续刷新分层轮询（车速/功率/电压约 2Hz、电量/续航/限速 2s、里程 30s）、胎压 0x8A 实时读取（无 TPMS 自动退避 10 分钟）、限速快捷开关 0x93（25 合规/解除）、单程里程积分；协议密码学以 Node 参考向量逐字节对照自测（NBSelfTest）。",
+          "minOSVersion": "16.0",
+          "sha256": "PLACEHOLDER"
+        },
+        {
           "version": "1.2.17",
           "build": 62,
           "date": "2026-12-03T00:29:28Z",

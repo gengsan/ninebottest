@@ -1,0 +1,484 @@
+import Foundation
+import Combine
+
+/// NB Encryption2 会话（对齐 nbdebug.js NbSession + 连续刷新 b91/b114）
+/// v1.3.0：独立 CoreBluetoothTransport 实例（独立 GATT 会话），与 legacy DashboardController 互不影响。
+final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
+    // MARK: - 对外状态（UI 绑定）
+    @Published var statusText = "未连接"
+    @Published var identity: NBIdentity?
+    @Published var authenticated = false
+    @Published var connecting = false
+    @Published var contOn = false
+    @Published var tireProbeOn = UserDefaults.standard.object(forKey: "mzmix.nb.tireprobe") as? String != "0"
+    @Published var logs: [String] = []
+    /// 遥测值快照（field → value），连续刷新实时更新
+    @Published var tele: [String: Double] = [:]
+    @Published var tireFront: Double?
+    @Published var tireRear: Double?
+    /// 单程里程（速度积分，网页版同源算法）
+    @Published var tripKm: Double = 0
+
+    let transport = CoreBluetoothTransport()
+    let enc: NBEncryption2
+    private(set) var deviceName: String
+
+    // 协议状态
+    private var counter = 2
+    private var highestReceived = -1
+    private var rxBuf: [UInt8] = []
+    private var pending: NBPending?
+    private var key16: [UInt8]?
+    private var lastSpeedAt: Date?
+    private var rideStartAt = Date()
+
+    // 连续刷新状态（b91/b114）
+    private var contTimer: Timer?
+    private var lastMap: [String: Date] = [:]
+    private var errStreak = 0
+    private var contHits = 0
+    private var tireMiss = 0
+    private var tireCooldownUntil = Date.distantPast
+
+    init(deviceName: String) {
+        self.deviceName = deviceName
+        self.enc = NBEncryption2(bluetoothName: deviceName)
+        super.init()
+        transport.delegate = self
+        transport.eventLog = { [weak self] m in self?.log(m) }
+    }
+
+    struct NBIdentity {
+        let savedKey: Bool
+        let authParam: [UInt8]
+        let serialBytes: [UInt8]
+        let serial: String
+    }
+
+    func log(_ m: String) {
+        let line = "\(NBLogStamp.now()) \(m)"
+        DispatchQueue.main.async {
+            self.logs.append(line)
+            if self.logs.count > 200 { self.logs.removeFirst(self.logs.count - 200) }
+        }
+    }
+
+    // MARK: - 传输层桥接
+
+    func transport(_ transport: CoreBluetoothTransport, didChangeState state: NinebotBLEConnectionState) {
+        DispatchQueue.main.async {
+            switch state {
+            case .scanning: self.statusText = "扫描中"
+            case .connecting: self.statusText = "连接中"
+            case .discovering: self.statusText = "发现服务"
+            case .ready: self.statusText = "GATT 就绪"
+            case .failed: self.statusText = "连接失败"
+            case .disconnected:
+                if self.identity != nil { self.handleTransportDisconnected() }
+                else { self.statusText = "未连接" }
+            default: break
+            }
+        }
+    }
+
+    func transport(_ transport: CoreBluetoothTransport, didReceiveData data: Data) {
+        handleNotification([UInt8](data))
+    }
+
+    func transport(_ transport: CoreBluetoothTransport, didFail error: Error) {
+        log("传输层错误：\(error.localizedDescription)")
+    }
+
+    /// 车机断链回调由 transport 状态机触发；这里同步复位会话态
+    func handleTransportDisconnected() {
+        authenticated = false
+        identity = nil
+        stopContinuous()
+        statusText = "车辆蓝牙已断开"
+    }
+
+    // MARK: - 帧收发
+
+    func handleNotification(_ chunk: [UInt8]) {
+        rxBuf.append(contentsOf: chunk)
+        var all = rxBuf
+        var off = 0
+        while all.count - off >= 3 {
+            if all[off] != 0x5A || all[off + 1] != 0xA5 { off += 1; continue }
+            let wireLen = Int(all[off + 2]) + 13
+            guard all.count - off >= wireLen else { break }
+            dispatchFrame(Array(all[off..<(off + wireLen)]))
+            off += wireLen
+        }
+        rxBuf = off < all.count ? Array(all[off...]) : []
+    }
+
+    private func dispatchFrame(_ wire: [UInt8]) {
+        guard let p = pending else { log("丢弃无主响应帧 \(nbHex(Array(wire.prefix(7))))"); return }
+        let plain: [UInt8]
+        do {
+            if p.isInitial {
+                plain = try enc.decryptInitial(wire)
+            } else {
+                let d = try enc.decryptFrame(wire)
+                guard d.valid else { log("MAC 校验失败，帧已丢弃"); return }
+                guard d.counter > highestReceived else { log("重复 counter \(d.counter) 已丢弃"); return }
+                highestReceived = d.counter
+                counter = max(counter, d.counter + 1)
+                plain = d.plain
+            }
+        } catch {
+            log("解密失败：\(error.localizedDescription)")
+            return
+        }
+        log("RX \(nbHex(plain)) (ctr=\((Int(wire[wire.count - 2]) << 8) | Int(wire[wire.count - 1])))")
+        guard plain.count >= 7, plain.count == Int(plain[2]) + 7 else {
+            log("响应长度字段不一致，已丢弃")
+            return
+        }
+        if p.predicate(plain) { completePending(p, frame: plain) }
+    }
+
+    private func writeWire(_ wire: [UInt8]) {
+        transport.send(wire)
+    }
+
+    private func nextCounter() throws -> Int {
+        let v = counter
+        counter += 1
+        guard v <= 0xFFFF else { throw NBError.counterOutOfRange }
+        return v
+    }
+
+    private func newPending(predicate: @escaping ([UInt8]) -> Bool, timeoutMs: Int, isInitial: Bool) throws -> NBPending {
+        guard pending == nil else { throw NBError.notAuthenticated("上一条 BLE 请求尚未完成") }
+        let p = NBPending(predicate: predicate, isInitial: isInitial, timeoutMs: timeoutMs)
+        pending = p
+        return p
+    }
+
+    private func completePending(_ p: NBPending, frame: [UInt8]?) {
+        if pending === p { pending = nil }
+        p.timer?.invalidate()
+        p.continuation?.resume(returning: frame)
+        p.continuation = nil
+    }
+
+    private func failPending(_ p: NBPending, message: String) {
+        if pending === p { pending = nil }
+        p.timer?.invalidate()
+        p.continuation?.resume(throwing: NBError.notAuthenticated(message))
+        p.continuation = nil
+    }
+
+    private func sendRequest(_ plain: [UInt8], p: NBPending) throws {
+        let ctr = try nextCounter()
+        log("TX \(nbHex(plain)) (ctr=\(ctr))")
+        writeWire(try enc.encryptFrame(counter: ctr, plain: plain))
+    }
+
+    // MARK: - 身份/认证三段式
+
+    /// 身份读取：明文 5A A5 00 3E 04 5B 00（initial 帧）
+    func precomm() async throws -> NBIdentity {
+        let p = try newPending(predicate: { f in f.count >= 37 && f[3] == 0x04 && f[5] == 0x5B },
+                               timeoutMs: 6000, isInitial: true)
+        let plain: [UInt8] = [0x5A, 0xA5, 0x00, 0x3E, 0x04, 0x5B, 0x00]
+        log("TX \(nbHex(plain)) (initial)")
+        writeWire(try enc.encryptInitial(plain))
+        return try await withCheckedThrowingContinuation { cont in
+            p.continuation = cont
+            p.timer = Timer.scheduledTimer(withTimeInterval: Double(p.timeoutMs) / 1000, repeats: false) { [weak self] _ in
+                self?.failPending(p, message: "车辆响应超时（\(p.timeoutMs)ms）")
+            }
+        }.map { f -> NBIdentity in
+            let savedKey = f[6] != 0
+            let authParam = Array(f[7..<23])
+            let serialBytes = Array(f[23..<37])
+            let serial = String(bytes: serialBytes, encoding: .ascii)?
+                .replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespaces).uppercased() ?? ""
+            guard serial.range(of: "^[A-Z0-9]{14}$", options: .regularExpression) != nil else {
+                throw NBError.notAuthenticated("车辆未返回有效的 14 字节序列号：\(serial)")
+            }
+            let id = NBIdentity(savedKey: savedKey, authParam: authParam, serialBytes: serialBytes, serial: serial)
+            self.log("车辆身份 SN=\(serial) savedKey=\(savedKey) authParam=\(nbHex(authParam))")
+            DispatchQueue.main.async { self.identity = id }
+            return id
+        }
+    }
+
+    /// 认证：5D 00 + S/N，等待 5D 应答 status=1
+    func authenticate() async throws {
+        guard let id = identity else { throw NBError.notAuthenticated("尚未读取车辆身份") }
+        let p = try newPending(predicate: { f in f.count >= 7 && f[3] == 0x04 && f[5] == 0x5D },
+                               timeoutMs: 6000, isInitial: false)
+        let frame = [0x5A, 0xA5, UInt8(id.serialBytes.count), 0x3E, 0x04, 0x5D, 0x00] + id.serialBytes
+        try sendRequest(frame, p)
+        let f = try await awaitPending(p)
+        guard f[6] == 1 else {
+            throw NBError.notAuthenticated("车辆拒绝认证 status=\(f[6])——本机密钥很可能已被九号 App 配对覆盖，请按车机按键临时配对")
+        }
+        authenticated = true
+        log("AUTHENTICATION: OK")
+    }
+
+    /// 密钥登录（已有 BLE 密钥 16B）
+    func login(key16: [UInt8]) async throws {
+        guard let id = identity else { throw NBError.notAuthenticated("尚未读取车辆身份") }
+        guard id.savedKey else { throw NBError.notAuthenticated("车辆没有已保存的 BLE 密码，请先临时配对") }
+        self.key16 = key16
+        try enc.establish(password16: key16, auth16: id.authParam)
+        counter = 2
+        highestReceived = -1
+        try await authenticate()
+    }
+
+    /// 临时配对（需车机按键确认）：3×5D 广播 → 5C secret → 等 5C 确认 → 重认证
+    func pair(progress: @escaping (String) -> Void = { _ in }) async throws -> [UInt8] {
+        guard let id = identity else { throw NBError.notAuthenticated("尚未读取车辆身份") }
+        let secret = (0..<32).map { _ in UInt8.random(in: 0...255) }
+        let key16 = Array(secret.prefix(16))
+        try enc.establish(password16: key16, auth16: id.authParam)
+        counter = 2
+        highestReceived = -1
+        let frame = [0x5A, 0xA5, UInt8(id.serialBytes.count), 0x3E, 0x04, 0x5D, 0x00] + id.serialBytes
+        for i in 0..<3 {
+            let ctr = try nextCounter()
+            writeWire(try enc.encryptFrame(counter: ctr, plain: frame))
+            progress("已发送 AUTH 广播 \(i + 1)/3")
+            try await Task.sleep(nanoseconds: 510_000_000)
+        }
+        try enc.establishPairing(auth16: id.authParam)
+        highestReceived = -1
+        let p = try newPending(predicate: { f in f.count >= 7 && f[3] == 0x04 && f[5] == 0x5C && f[6] != 0 },
+                               timeoutMs: 60000, isInitial: false)
+        try sendRequest([0x5A, 0xA5, 0x20, 0x3E, 0x04, 0x5C, 0x00] + secret, p)
+        progress("配对请求已发送，请按车辆按键确认…")
+        let reply = try await awaitPending(p)
+        guard reply[6] == 1 else { throw NBError.notAuthenticated("车辆拒绝临时配对 status=\(reply[6])") }
+        try enc.establish(password16: key16, auth16: id.authParam)
+        try await authenticate()
+        self.key16 = key16
+        return key16
+    }
+
+    private func awaitPending(_ p: NBPending) async throws -> [UInt8] {
+        try await withCheckedThrowingContinuation { cont in
+            p.continuation = cont
+            p.timer = Timer.scheduledTimer(withTimeInterval: Double(p.timeoutMs) / 1000, repeats: false) { [weak self] _ in
+                self?.failPending(p, message: "车辆响应超时（\(p.timeoutMs)ms）")
+            }
+        }
+    }
+
+    // MARK: - 连接编排
+
+    /// GATT 连接 → 订阅 → 身份读取。配对/登录由 UI 依 identity.savedKey 分流调用。
+    func connectAndIdentify() async {
+        connecting = true
+        statusText = "扫描中"
+        transport.connect(name: nil)
+        // GATT 就绪后由 onTransportReady 继续身份读取
+    }
+
+    /// transport ready 后由 UI/委托触发身份读取（延迟等待特征就绪）
+    func tryIdentifyWhenReady() async {
+        for _ in 0..<40 {
+            if transport.isReady { break }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        guard transport.isReady else { statusText = "GATT 通道未就绪"; return }
+        log("通知已启用，开始 Encryption2 身份读取")
+        do {
+            _ = try await precomm()
+            statusText = identity?.savedKey == true ? "已保存密钥·可登录" : "无保存密钥·需临时配对"
+        } catch {
+            statusText = "身份读取失败：\(error.localizedDescription)"
+            log("身份读取失败：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - 寄存器读写
+
+    func readRegister(board: UInt8, reg: UInt8, length: Int = 2, timeoutMs: Int = 4000) async throws -> [UInt8] {
+        guard authenticated else { throw NBError.notAuthenticated("车辆尚未完成 Encryption2 认证，请先配对或登录") }
+        let p = try newPending(predicate: { f in f.count >= 7 && f[5] == 0x04 }, timeoutMs: timeoutMs, isInitial: false)
+        let plain = NBProtocol.buildBoardPlainFrame(board: board, command: 0x01, index: reg, data: [UInt8(length)])
+        log("NB-READ TX：\(nbHex(plain))（板0x\(String(format: "%02X", board)) 寄0x\(String(format: "%02X", reg)) len=\(length)）")
+        try sendRequest(plain, p)
+        let f = try await awaitPending(p)
+        log("NB-READ ACK：\(nbHex(f))（寄0x\(String(format: "%02X", f[6]))）")
+        return f
+    }
+
+    /// 写寄存器（默认 cmd 0x02 等 0x05 ACK；silent=cmd 0x03 无应答，用回读验证）
+    func writeRegister(board: UInt8, reg: UInt8, dataBytes: [UInt8], timeoutMs: Int = 4000, silent: Bool = false) async throws -> [UInt8]? {
+        guard authenticated else { throw NBError.notAuthenticated("车辆尚未完成 Encryption2 认证，请先配对或登录") }
+        let cmd: UInt8 = silent ? 0x03 : 0x02
+        let payload = [UInt8(dataBytes.count)] + dataBytes
+        let plain = NBProtocol.buildBoardPlainFrame(board: board, command: cmd, index: reg, data: payload)
+        log("NB-WRITE TX：\(nbHex(plain))（寄0x\(String(format: "%02X", reg)) \(silent ? "无应答" : "等 ACK")）")
+        if silent {
+            let ctr = try nextCounter()
+            writeWire(try enc.encryptFrame(counter: ctr, plain: plain))
+            return nil
+        }
+        let p = try newPending(predicate: { f in f.count >= 8 && f[5] == 0x05 }, timeoutMs: timeoutMs, isInitial: false)
+        try sendRequest(plain, p)
+        let f = try await awaitPending(p)
+        log("NB-WRITE ACK（0x05）bResult=0x\(String(format: "%02X", f[7]))\(f[7] == 0x01 ? "（成功）" : "（失败码）")")
+        return f
+    }
+
+    /// 限速快捷开关（nbdebug.js b93：写 DIS 0x93 两字节小端；0=不限速）
+    func setSpeedLock(kmh: Int) async throws {
+        let v = min(max(kmh, 0), 0xFFFF)
+        _ = try await writeRegister(board: NBConstants.disBoardId, register: 0x93,
+                                    dataBytes: [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF)], timeoutMs: 4000)
+        log("限速锁已写入 \(v == 0 ? "0（不限速）" : "\(v) km/h")")
+    }
+
+    // MARK: - 连续刷新（b91/b114 分层轮询）
+
+    func startContinuous() {
+        guard authenticated, !contOn else { return }
+        contOn = true
+        lastMap = [:]
+        errStreak = 0
+        contHits = 0
+        tireMiss = 0
+        tireCooldownUntil = .distantPast
+        log("连续刷新已开启：快层约 2Hz（车速/功率/电压），中层 2s（电量/续航/限速），慢层 30s\(tireProbeOn ? "，胎压 2s（无 TPMS 自动退避）" : "")")
+        contTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            self?.contTick()
+        }
+    }
+
+    func stopContinuous() {
+        guard contOn else { return }
+        contOn = false
+        contTimer?.invalidate()
+        contTimer = nil
+        log("连续刷新已停止（本轮共更新 \(contHits) 次）")
+    }
+
+    private func publish(_ field: String, _ value: Double?) {
+        DispatchQueue.main.async {
+            if let v = value { self.tele[field] = v } else { self.tele[field] = nil }
+            if field == "speedKmh" { self.integrateTrip(speedKmh: v) }
+        }
+    }
+
+    /// 单程积分（对齐网页版 onTelemetry speedKmh 分支：Δt 上限 2s 防停等跳变）
+    private func integrateTrip(speedKmh: Double?) {
+        guard let v = speedKmh else { return }
+        let now = Date()
+        if let last = lastSpeedAt {
+            let dt = now.timeIntervalSince(last)
+            if dt >= 0.08 && dt <= 2 { tripKm += v / 3600 * dt }
+        }
+        lastSpeedAt = now
+    }
+
+    private func contTick() {
+        guard contOn, authenticated, pending == nil else { return }
+        let now = Date()
+        var pick: NBProtocol.TelemetrySpec?
+        for s in NBProtocol.telemetrySpecs {
+            let key = "\(s.board):\(s.register)"
+            if now.timeIntervalSince(lastMap[key] ?? .distantPast) * 1000 >= Double(s.periodMs) {
+                pick = s
+                break
+            }
+        }
+        let tireKey = "\(NBConstants.tireBoardId):0x8A"
+        if pick == nil, tireProbeOn, now >= tireCooldownUntil,
+           now.timeIntervalSince(lastMap[tireKey] ?? .distantPast) * 1000 >= Double(NBContPeriods.tirePeriodMs) {
+            pick = nil // 占位：胎压走专用分支
+            readTireIfNeeded(now: now, key: tireKey)
+            return
+        }
+        guard let spec = pick else { return }
+        lastMap["\(spec.board):\(spec.register)"] = now
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let f = try await self.readRegister(board: spec.board, reg: spec.register, length: spec.length, timeoutMs: 3000)
+                self.errStreak = 0
+                self.contHits += 1
+                if let d = NBProtocol.decodeNbTelemetry(spec: spec, frame: f) {
+                    self.publish(spec.field, d.value)
+                }
+            } catch {
+                self.errStreak += 1
+                if self.errStreak > 8 {
+                    self.log("连续刷新连续 \(self.errStreak) 次失败，自动停止：\(error.localizedDescription)")
+                    self.stopContinuous()
+                }
+            }
+        }
+    }
+
+    private func readTireIfNeeded(now: Date, key: String) {
+        lastMap[key] = now
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let f = try await self.readRegister(board: NBConstants.tireBoardId, reg: 0x8A, length: 10, timeoutMs: 3000)
+                let t = NBProtocol.decodeTire(Array(f[7...]))
+                if let t, t.frontBar != nil || t.rearBar != nil {
+                    self.tireMiss = 0
+                    DispatchQueue.main.async {
+                        self.tireFront = t.frontBar
+                        self.tireRear = t.rearBar
+                    }
+                } else {
+                    self.tireMissBackoff()
+                }
+            } catch {
+                self.tireMissBackoff()
+            }
+        }
+    }
+
+    private func tireMissBackoff() {
+        tireMiss += 1
+        if tireMiss >= NBContPeriods.tireMissLimit {
+            tireMiss = 0
+            tireCooldownUntil = Date().addingTimeInterval(Double(NBContPeriods.tireCooldownMs) / 1000)
+            log("胎压 0x8A 连续 \(NBContPeriods.tireMissLimit) 次无有效值（车型可能无 TPMS），暂停胎压读取 10 分钟")
+        }
+    }
+
+    // MARK: - 设备发现（手选列表）
+
+    func startDeviceScan() { transport.startDeviceScan() }
+    func stopDeviceScan() { transport.stopDeviceScan() }
+    var onDeviceDiscovered: ((DiscoveredDevice) -> Void)? {
+        get { transport.onDeviceDiscovered }
+        set { transport.onDeviceDiscovered = newValue }
+    }
+    func connectSelected(id: UUID) { transport.connect(identifier: id) }
+}
+
+/// 单请求锁 pending 封装
+final class NBPending {
+    let predicate: ([UInt8]) -> Bool
+    let isInitial: Bool
+    let timeoutMs: Int
+    var continuation: CheckedContinuation<[UInt8], Error>?
+    var timer: Timer?
+    init(predicate: @escaping ([UInt8]) -> Bool, isInitial: Bool, timeoutMs: Int) {
+        self.predicate = predicate
+        self.isInitial = isInitial
+        self.timeoutMs = timeoutMs
+    }
+}
+
+enum NBLogStamp {
+    static func now() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f.string(from: Date())
+    }
+}

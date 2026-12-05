@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var showNavigation = false
     @State private var showUpdateResult = false
     @State private var showDevicePicker = false
+    @State private var showNBTelemetry = false
 
     // 1.4.1 设计语言色板
     private let bgColor = Color(hex: 0x080c14)
@@ -68,6 +69,7 @@ struct ContentView: View {
             .sheet(isPresented: $showSettings) { SettingsView(controller: controller) }
             .sheet(isPresented: $showNavigation) { NavigationSheetView(controller: controller) }
             .sheet(isPresented: $showDevicePicker) { DevicePickerSheet(controller: controller) }
+            .sheet(isPresented: $showNBTelemetry) { NBTelemetrySheet() }
         }
         .overlay(UpdatePromptView(checker: updateChecker, showResult: $showUpdateResult))
         .task {
@@ -189,6 +191,7 @@ struct ContentView: View {
             .buttonStyle(AccentButtonStyle(accent: accentColor))
 
             panelButton("导航", icon: "location.north.fill") { showNavigation = true }
+            panelButton("NB 车机", icon: "gauge.with.needle") { showNBTelemetry = true }
             panelButton("设置", icon: "gearshape.fill") { showSettings = true }
 
             Button {
