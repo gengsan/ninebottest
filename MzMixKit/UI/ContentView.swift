@@ -7,6 +7,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var vm = NBDashVM.shared
     @StateObject private var updateChecker = UpdateChecker()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showNBConsole = false
     @State private var showUpdateResult = false
 
@@ -46,6 +47,20 @@ struct ContentView: View {
             .sheet(isPresented: $showNBConsole) { NBTelemetrySheet() }
         }
         .overlay(UpdatePromptView(checker: updateChecker, showResult: $showUpdateResult))
+        // b76 省电：App 进后台（息屏/切后台）暂停 BLE 轮询 + 仪表重绘，回前台自动恢复。
+        // 这是双端耗电的最大结构性来源——原实现息屏后仍 20Hz 唤醒 + 4fps 全量 CoreGraphics 绘制。
+        .onChange(of: scenePhase) { phase in
+            switch phase {
+            case .background:
+                vm.nb.pauseForBackground()
+                vm.setRenderActive(false)
+            case .active:
+                vm.nb.resumeFromBackground()
+                vm.setRenderActive(true)
+            default:
+                break
+            }
+        }
         .task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await updateChecker.check()

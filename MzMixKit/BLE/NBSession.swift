@@ -42,6 +42,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     private var contHits = 0
     private var tireMiss = 0
     private var tireCooldownUntil = Date.distantPast
+    private var wasContinuousBeforeBackground = false  // b76 省电：记录后台前是否在刷新，回前台按需恢复
 
     init(deviceName: String) {
         self.deviceName = deviceName
@@ -558,8 +559,9 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         contHits = 0
         tireMiss = 0
         tireCooldownUntil = .distantPast
-        log("连续刷新已开启：快层约 2Hz（车速/功率/电压），中层 2s（电量/续航/限速），慢层 30s\(tireProbeOn ? "，胎压 2s（无 TPMS 自动退避）" : "")")
-        contTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+        log("连续刷新已开启：快层约 2.5Hz（车速/功率/电压），中层 2s（电量/续航/限速），慢层 30s\(tireProbeOn ? "，胎压 2s（无 TPMS 自动退避）" : "")")
+        // b76 省电：调度粒度 50ms→100ms（周期表决定实际采样频率，放宽调度减少 CPU 唤醒一半）
+        contTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.contTick()
         }
     }
@@ -569,7 +571,30 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         contOn = false
         contTimer?.invalidate()
         contTimer = nil
+        wasContinuousBeforeBackground = false
         log("连续刷新已停止（本轮共更新 \(contHits) 次）")
+    }
+
+    /// b76 省电：App 进后台——若正在刷新则记下意图并暂停 BLE 轮询（不清会话/不丢密钥）。
+    func pauseForBackground() {
+        wasContinuousBeforeBackground = contOn
+        if contOn {
+            contTimer?.invalidate()
+            contTimer = nil
+            log("App 进后台，连续刷新已暂停（回前台自动恢复）")
+        }
+    }
+
+    /// b76 省电：App 回前台——仅恢复「进后台前正在刷新」的状态，不擅自启动用户手动停掉的刷新。
+    func resumeFromBackground() {
+        if wasContinuousBeforeBackground && authenticated && !contOn {
+            contOn = true
+            contTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.contTick()
+            }
+            log("App 回前台，连续刷新已恢复")
+        }
+        wasContinuousBeforeBackground = false
     }
 
     private func publish(_ field: String, _ value: Double?) {

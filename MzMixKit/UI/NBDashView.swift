@@ -196,8 +196,20 @@ final class NBDashVM: ObservableObject {
     }
 
     private func startRenderLoop() {
-        renderTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        // b76 省电：0.25s→0.5s（仪表数据 2.5Hz 更新，2fps 重绘足够；减少 CoreGraphics 全量绘制一半）
+        renderTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.renderTick()
+        }
+    }
+
+    /// b76 省电：App 进后台停仪表重绘，回前台恢复并立即补画一帧。
+    func setRenderActive(_ active: Bool) {
+        if active {
+            if renderTimer == nil { startRenderLoop() }
+            renderTick()
+        } else {
+            renderTimer?.invalidate()
+            renderTimer = nil
         }
     }
 

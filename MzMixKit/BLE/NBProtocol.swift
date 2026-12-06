@@ -117,7 +117,8 @@ enum NBProtocol {
 
 /// 连续刷新分层周期（nbdebug.js b91 CONT_PERIODS）
 enum NBContPeriods {
-    static let byRegister: [UInt8: Int] = [0x26: 250, 0xBD: 250, 0xB1: 250, 0x33: 250,
+    // b76 省电：快层 250→400ms（对齐网页 web-b123，2.5Hz 骑行仍接近实时，减少 BLE 唤醒约 40%）
+    static let byRegister: [UInt8: Int] = [0x26: 400, 0xBD: 400, 0xB1: 400, 0x33: 400,
                                            0xB5: 2000, 0xAF: 2000, 0x93: 2000, 0x48: 2000]
     static let tirePeriodMs = 2000
     static let tireMissLimit = 3
