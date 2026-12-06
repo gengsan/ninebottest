@@ -138,10 +138,11 @@ func nbTxt(_ ctx: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat,
     let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
     let dx: CGFloat = align == "left" ? x : align == "right" ? x - w : x - w / 2
     ctx.saveGState()
-    // 二次翻转回设备空间，CTLine 以设备 y-up 绘制保证字形正立
-    ctx.translateBy(x: 0, y: nbCanvasH)
-    ctx.scaleBy(x: 1, y: -1)
-    ctx.textPosition = CGPoint(x: dx, y: nbCanvasH - y)
+    // b67 修复：context 为 UIKit 语义（原点左上、y 向下），与网页 canvas 一致。
+    // CoreText 字形按 y-up 定义，若翻转整个 CTM（det=-1）会让字形上下颠倒；
+    // 改为只翻转 textMatrix（不动 CTM），字形正立且基线落在 web 坐标 y 处。
+    // CGAffineTransform(a:1,b:0,c:0,d:-1,tx:dx,ty:y)：点 →(x+dx, -y+ty)，即先翻字形再平移。
+    ctx.textMatrix = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: dx, ty: y)
     if let g = glow {
         ctx.setShadow(offset: .zero, blur: 14, color: g.cgColor)
     }

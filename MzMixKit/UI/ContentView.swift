@@ -68,6 +68,9 @@ struct ContentView: View {
                 Text(sn).font(.caption2.monospaced()).foregroundStyle(textMuted)
             }
             Spacer()
+            Text("v1.4.2·b67")
+                .font(.caption2.monospaced())
+                .foregroundStyle(textMuted)
             Text(vm.demo ? "模拟骑行" : (vm.nb.authenticated ? "BLE 实车" : "未连接"))
                 .font(.caption)
                 .foregroundStyle(vm.demo || vm.nb.authenticated ? Color(hex: 0x10b981) : textMuted)
