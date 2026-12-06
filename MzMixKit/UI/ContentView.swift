@@ -6,10 +6,8 @@ import SwiftUI
 /// 旧 legacy（V3 老协议/投屏/导航/TFT/格式探针）已整体移除。
 struct ContentView: View {
     @StateObject private var vm = NBDashVM.shared
-    @StateObject private var updateChecker = UpdateChecker()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showNBConsole = false
-    @State private var showUpdateResult = false
 
     // 网页版设计语言
     private let bgColor = Color(hex: 0x0b0f17)
@@ -46,9 +44,8 @@ struct ContentView: View {
             .preferredColorScheme(.dark)
             .sheet(isPresented: $showNBConsole) { NBTelemetrySheet() }
         }
-        .overlay(UpdatePromptView(checker: updateChecker, showResult: $showUpdateResult))
+        // b81：启动不再弹「发现新版本」界面提示（用户要求移除更新提示；更新走重新侧载安装）
         // b76 省电：App 进后台（息屏/切后台）暂停 BLE 轮询 + 仪表重绘，回前台自动恢复。
-        // 这是双端耗电的最大结构性来源——原实现息屏后仍 20Hz 唤醒 + 4fps 全量 CoreGraphics 绘制。
         .onChange(of: scenePhase) { phase in
             switch phase {
             case .background:
@@ -63,8 +60,6 @@ struct ContentView: View {
         }
         .task {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await updateChecker.check()
-            if updateChecker.availableUpdate != nil { showUpdateResult = true }
             // b74：冷启动自动恢复——有已存密钥时直连车机、登录并开启连续刷新，
             // 对齐网页端 onAuth 自恢复，打开 App 仪表即有数据。
             await vm.nb.autoReconnectIfPossible()
