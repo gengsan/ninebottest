@@ -16,12 +16,12 @@
         {
           "version": "1.4.10",
           "build": 75,
-          "date": "2026-12-06T05:12:13Z",
-          "size": 7778618,
+          "date": "2026-12-06T05:23:27Z",
+          "size": 7786396,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "功能对齐网页端（v1.4.6）：NB 车机面板补齐五大板块——限速当前状态读取、BFG 容量档位配置（只读探测/预览/写入二次确认）、固件型号与车型目录（SN 前四位识别）、操作列表（DIS/TFT 固件 OTA 写入，在线下载+SHA256 校验+双重确认+进度）、BMS 基准参数扫描。底层新增 IAP 分包传输协议栈。此前 256 倍遥测修复(v1.4.3)继续生效。",
           "minOSVersion": "16.0",
-          "sha256": "269fe25c3b0cbc9b406c05de08eaebf4379a1c8a150b0a6867c23f82baa971bd"
+          "sha256": "4ebd324592c30db3c28024fa76b2bb6556167f7a80fcb31aac11804390f818fb"
         },
         {
           "version": "1.4.5",
