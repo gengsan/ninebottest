@@ -515,14 +515,18 @@ enum NBDashThemes {
 
         case "daylight":
             nbFill(ctx, .white, CGRect(x: 0, y: 0, width: W, height: H))
-            let frac = max(0, min(1, (d.speed ?? 0) / 80))
             nbTxt(ctx, nbNum(d.speed), W / 2, H * 0.54, "800 168px ui-monospace", nbColor("#0f172a"))
             nbTxt(ctx, "km/h", W / 2, H * 0.54 + 40, "700 24px sans-serif", nbColor("#475569"))
-            nbFill(ctx, nbColor("#e2e8f0"), CGRect(x: 210, y: H - 150, width: W - 420, height: 14))
-            nbFill(ctx, nbColor("#0f172a"), CGRect(x: 210, y: H - 150, width: (W - 420) * CGFloat(frac), height: 14))
-            for v in stride(from: 0, through: 80, by: 10) {
-                nbTxt(ctx, String(v), 210 + (W - 420) * CGFloat(v) / 80, H - 124,
-                      "600 12px ui-monospace", nbColor("#64748b"))
+            // b78 修复：速度条固定坐标 H-150 按横屏(480)设计；竖屏 visH(357/405) 下条与 km/h
+            // 文字重叠（用户报"km/h 上有粗横线"）。竖屏隐藏条+刻度（信息层已有速度/极速），横屏保留。
+            if !d.portrait {
+                let frac = max(0, min(1, (d.speed ?? 0) / 80))
+                nbFill(ctx, nbColor("#e2e8f0"), CGRect(x: 210, y: H - 150, width: W - 420, height: 14))
+                nbFill(ctx, nbColor("#0f172a"), CGRect(x: 210, y: H - 150, width: (W - 420) * CGFloat(frac), height: 14))
+                for v in stride(from: 0, through: 80, by: 10) {
+                    nbTxt(ctx, String(v), 210 + (W - 420) * CGFloat(v) / 80, H - 124,
+                          "600 12px ui-monospace", nbColor("#64748b"))
+                }
             }
 
         case "motosport":
