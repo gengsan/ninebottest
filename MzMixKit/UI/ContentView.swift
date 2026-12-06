@@ -68,16 +68,20 @@ struct ContentView: View {
                 Text(sn).font(.caption2.monospaced()).foregroundStyle(textMuted)
             }
             Spacer()
-            Text("v1.4.2·b67")
+            Text("v\(UpdateChecker.currentVersion())·b\(UpdateChecker.currentBuild())")
                 .font(.caption2.monospaced())
                 .foregroundStyle(textMuted)
-            Text(vm.demo ? "模拟骑行" : (vm.nb.authenticated ? "BLE 实车" : "未连接"))
-                .font(.caption)
-                .foregroundStyle(vm.demo || vm.nb.authenticated ? Color(hex: 0x10b981) : textMuted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(panelColor))
-                .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
+            // b69：数据源胶囊在未连接时隐藏，避免与左侧 statusText 的「未连接」重复。
+            // 有数据源（模拟骑行 / BLE 实车）时才显示，颜色用绿色。
+            if vm.demo || vm.nb.authenticated {
+                Text(vm.demo ? "模拟骑行" : "BLE 实车")
+                    .font(.caption)
+                    .foregroundStyle(Color(hex: 0x10b981))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(panelColor))
+                    .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
+            }
         }
     }
 
