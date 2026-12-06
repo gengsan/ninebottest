@@ -1,119 +1,129 @@
 {
-  "name": "MzMixKit Source",
-  "identifier": "com.gs.mzmixkitsource",
-  "subtitle": "九号 Mz MIX 原生仪表工具",
-  "description": "MzMixKit 原生 iOS 版的更新源。App 内检查更新与 SideStore 订阅使用同一份数据。",
-  "website": "https://github.com/gengsan/ninebottest",
-  "apps": [
+ "name": "MzMixKit Source",
+ "identifier": "com.gs.mzmixkitsource",
+ "subtitle": "九号 Mz MIX 原生仪表工具",
+ "description": "MzMixKit 原生 iOS 版的更新源。App 内检查更新与 SideStore 订阅使用同一份数据。",
+ "website": "https://github.com/gengsan/ninebottest",
+ "apps": [
+  {
+   "name": "MzMixKit",
+   "bundleIdentifier": "com.gs.mzmixkit",
+   "developerName": "GS",
+   "subtitle": "Mz MIX 免确认连接 + 遥测仪表",
+   "localizedDescription": "2024 款九号 Mz MIX 免确认键连接、V3 握手、寄存器遥测、OCV 电量与简易导航 HUD。",
+   "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
+   "versions": [
     {
-      "name": "MzMixKit",
-      "bundleIdentifier": "com.gs.mzmixkit",
-      "developerName": "GS",
-      "subtitle": "Mz MIX 免确认连接 + 遥测仪表",
-      "localizedDescription": "2024 款九号 Mz MIX 免确认键连接、V3 握手、寄存器遥测、OCV 电量与简易导航 HUD。",
-      "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
-      "versions": [
-        {
-          "version": "1.3.1",
-          "build": 64,
-          "date": "2026-12-06T02:32:34Z",
-          "size": 1388648,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "NB 密钥共用（v1.3.1）：配对密钥升级 Keychain 持久化（与老协议凭证分账户），登录/配对成功自动保存；新增网页版密钥导入——粘贴 32 位 hex 直接登录免按车机按键；身份读取后检测到已存密钥自动登录；历史 UserDefaults 密钥自动迁移。",
-          "minOSVersion": "16.0",
-          "sha256": "28d72fad86eea3e67e1fa3311b10d95bdd65f429b70062606c2c9d95c52d8b0e"
-        },
-        {
-          "version": "1.3.0",
-          "build": 63,
-          "date": "2026-12-05T16:01:35Z",
-          "size": 1386292,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "NB 新协议直读（v1.3.0）：移植网页版已验证的 Encryption2 栈——独立 GATT 会话、身份读取、临时配对（按车机按键确认）/密钥登录、cmd 0x01 直读 DIS 板遥测；连续刷新分层轮询（车速/功率/电压约 2Hz、电量/续航/限速 2s、里程 30s）、胎压 0x8A 实时读取（无 TPMS 自动退避 10 分钟）、限速快捷开关 0x93（25 合规/解除）、单程里程积分；协议密码学以 Node 参考向量逐字节对照自测（NBSelfTest）。",
-          "minOSVersion": "16.0",
-          "sha256": "f5581dd4eaf0b697873c073fd48424f5a0ec014140502d046d79855d01dda614"
-        },
-        {
-          "version": "1.2.17",
-          "build": 62,
-          "date": "2026-12-03T00:29:28Z",
-          "size": 1282208,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "请求格式探针：b61 九个变体在 -33~-37 dBm 强信号、每连接单帧、20s 长等待下仍零 ACK，且发现 forceCounter 被 encrypt 内部 +1 吃掉（声称 it=3 实发 it=4）。b62 回滚 b56 的 5D01 后强制切 k2（车机 5D01 由 k1 解开，应全程 k1），删除 forceCounter 恢复自然 counter（5D01 it=2 → 下一帧 it=3），并把探针变体改为请求格式维度（cmd 01/02/03/04、index 1B/2B、data 段长度），继续单帧长等待 + 自动重连。",
-          "minOSVersion": "16.0",
-          "sha256": "c6b1228e1d68f728b710a2c4d9c3112063b1469f484e0e5b302f8cb3f822b057"
-        },
-        {
-          "version": "1.2.16",
-          "build": 61,
-          "date": "2026-12-02T23:17:17Z",
-          "size": 1280120,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "单帧长等待探针 + 重连重试兜底：b60 证伪 counter 假设——第1帧 it=3 存活第2帧必断链（+1/+2 都一样），断链与 counter/内容/密钥全无关。b61 每个连接只发1帧探针后静默等20s（覆盖官方慢响应窗口），有 ACK 即打通，超时主动断链重连发下一项，避开第2帧断链陷阱；收到任意 READ_ACK 立即锁定终止扫描；自动重连加6次退避重试(2/4/6/8/10s)，修复 b60 连续崩溃后停摆16分钟问题。",
-          "minOSVersion": "16.0",
-          "sha256": "fc5cd5ac5afef77a53eee5c55f54607c4d70f7b6114daa713d95a495f674e2c7"
-        },
-        {
-          "version": "1.2.15",
-          "build": 60,
-          "date": "2026-12-02T16:29:33Z",
-          "size": 1279362,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "counter 步长修正：b59 六次连接六次重复——第1帧 it=3 存活、第2帧 it=4 必断链，零 RX。对照 b55 官方抓包 counter 3,5,7,…（每次+2，请求/应答共享链）——车机期望 App 连续 READ 用奇数 counter +2，我们默认每帧+1（3,4,5…）触发协议违例断链。b60 强制按 3,5,7,9… 发 READ（每次连接重置），继续变体扫描与断链自动重连。",
-          "minOSVersion": "16.0",
-          "sha256": "bc09818c7a4ccdb8330d83bb322b87a6cb86feaf3d7d386c47e4fde624ef5ed0"
-        },
-        {
-          "version": "1.2.14",
-          "build": 59,
-          "date": "2026-12-02T15:31:19Z",
-          "size": 1279115,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "k2 变体扫描 + 断链自动重连续扫：b58 归因实锤——READ 必须走 k2（k1 全被车机静默丢弃，这才是 b53/b54 零应答的真正根因），而 k2 READ (板04,寄0x65,len2) 的请求内容让 2024 固件崩溃断链（0.23s 主动断开）。官方 App 重连同为 k2 READ 且收到 200+ 响应 → 差异在请求内容。b59 逐变体扫描 12 组 (板,寄存器,长度) 组合，变体无效触发断链时 2s 后自动重连继续下一项。",
-          "minOSVersion": "16.0",
-          "sha256": "e79a6ba3070838bb21cb26bedbfcabe4d351e8e5839cf690bdaf61b348257d93"
-        },
-        {
-          "version": "1.2.13",
-          "build": 58,
-          "date": "2026-12-02T15:13:33Z",
-          "size": 1279750,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "链路归因探针 + RSSI 采样：b57 实锤扫描期间车机侧 radio 级断链（connection timed out），且 5D01 由 k1 直接解开（免按键重连模式车机说 k1），k2 READ 嫌疑最大。b58 改为分阶段单帧探针：静默10s对照 → 单帧 k1 READ 等5s → 单帧 k2 READ 等5s，日志停在哪个阶段凶手就是哪个变量；连接期间每5秒采样 RSSI，量化弱信号影响。",
-          "minOSVersion": "16.0",
-          "sha256": "7de19c98a0a949d58a284662ddd9789adaf9fa52524621ad7a5d8bce01b3e4e7"
-        },
-        {
-          "version": "1.2.12",
-          "build": 57,
-          "date": "2026-12-02T14:41:18Z",
-          "size": 1279961,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "扫描节奏改造 + 断链可见性：b56 实证扫描帧突发发送后车机静默且 12s 兜底从未触发，疑似车机对突发 READ 主动断链。b57 把 16 帧双链扫描改为心跳节奏逐帧发送（约 0.85s 一帧，对齐官方 App 读请求节奏），兜底延长到 30s；GATT 断链无条件打日志（含 iOS 上报的错误原因），确诊车机是否对 READ 主动断链。",
-          "minOSVersion": "16.0",
-          "sha256": "49bd2f7271f9cdd93b0ac7e087cb6861b9c006329f30d896706e07037d67dce8"
-        },
-        {
-          "version": "1.2.11",
-          "build": 56,
-          "date": "2026-12-02T13:20:00Z",
-          "size": 1278689,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "遥测零应答根因修复：5D01 落表后切换 k2=sha1(appKey,ble) 密钥链（官方 App 全程 k2，b55 抓包实证），目标板扫描升级为 k2/k1 双链 16 帧（8 组寻址 × 2 链），任一链命中即锁定并自适应切换；RX 解密双试改为对称（k1↔k2 双向）。",
-          "minOSVersion": "16.0",
-          "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
-        },
-        {
-          "version": "1.2.10",
-          "build": 55,
-          "date": "2026-12-02T12:30:28Z",
-          "size": 1278689,
-          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "新增被动抓包模式（设置页）：开启后本软件连接车机只监听不发送任何帧，随后打开九号官方 App 连接车辆，本软件记录车机返回的每一帧原始数据并上传，用于校准 2024 款遥测协议（判定 V3/老协议格式、密钥派生试解）。普通连接逻辑不受影响。",
-          "minOSVersion": "16.0",
-          "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
-        }
-      ]
+     "version": "1.4.0",
+     "build": 65,
+     "date": "2026-12-06T02:49:56Z",
+     "size": 0,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "v1.4.0（b65）全量对齐网页版：NinebotDash v1.6.6 全部 20 套主题引擎原生移植（横屏 848×480 / 竖屏 440×760·420×900 两档自适应 + 统一信息层），主题快捷切换条（☀白天/☾夜间/最近使用/全部下拉），8 要素卡（含胎压），模拟骑行全要素引擎；主屏与 NB 车机控制台共享同一 GATT 会话；移除全部旧版 legacy 功能（V3 老协议/投屏/导航/TFT）。",
+     "minOSVersion": "16.0",
+     "sha256": "PLACEHOLDER"
+    },
+    {
+     "version": "1.3.1",
+     "build": 64,
+     "date": "2026-12-06T02:32:34Z",
+     "size": 1388648,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "NB 密钥共用（v1.3.1）：配对密钥升级 Keychain 持久化（与老协议凭证分账户），登录/配对成功自动保存；新增网页版密钥导入——粘贴 32 位 hex 直接登录免按车机按键；身份读取后检测到已存密钥自动登录；历史 UserDefaults 密钥自动迁移。",
+     "minOSVersion": "16.0",
+     "sha256": "28d72fad86eea3e67e1fa3311b10d95bdd65f429b70062606c2c9d95c52d8b0e"
+    },
+    {
+     "version": "1.3.0",
+     "build": 63,
+     "date": "2026-12-05T16:01:35Z",
+     "size": 1386292,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "NB 新协议直读（v1.3.0）：移植网页版已验证的 Encryption2 栈——独立 GATT 会话、身份读取、临时配对（按车机按键确认）/密钥登录、cmd 0x01 直读 DIS 板遥测；连续刷新分层轮询（车速/功率/电压约 2Hz、电量/续航/限速 2s、里程 30s）、胎压 0x8A 实时读取（无 TPMS 自动退避 10 分钟）、限速快捷开关 0x93（25 合规/解除）、单程里程积分；协议密码学以 Node 参考向量逐字节对照自测（NBSelfTest）。",
+     "minOSVersion": "16.0",
+     "sha256": "f5581dd4eaf0b697873c073fd48424f5a0ec014140502d046d79855d01dda614"
+    },
+    {
+     "version": "1.2.17",
+     "build": 62,
+     "date": "2026-12-03T00:29:28Z",
+     "size": 1282208,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "请求格式探针：b61 九个变体在 -33~-37 dBm 强信号、每连接单帧、20s 长等待下仍零 ACK，且发现 forceCounter 被 encrypt 内部 +1 吃掉（声称 it=3 实发 it=4）。b62 回滚 b56 的 5D01 后强制切 k2（车机 5D01 由 k1 解开，应全程 k1），删除 forceCounter 恢复自然 counter（5D01 it=2 → 下一帧 it=3），并把探针变体改为请求格式维度（cmd 01/02/03/04、index 1B/2B、data 段长度），继续单帧长等待 + 自动重连。",
+     "minOSVersion": "16.0",
+     "sha256": "c6b1228e1d68f728b710a2c4d9c3112063b1469f484e0e5b302f8cb3f822b057"
+    },
+    {
+     "version": "1.2.16",
+     "build": 61,
+     "date": "2026-12-02T23:17:17Z",
+     "size": 1280120,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "单帧长等待探针 + 重连重试兜底：b60 证伪 counter 假设——第1帧 it=3 存活第2帧必断链（+1/+2 都一样），断链与 counter/内容/密钥全无关。b61 每个连接只发1帧探针后静默等20s（覆盖官方慢响应窗口），有 ACK 即打通，超时主动断链重连发下一项，避开第2帧断链陷阱；收到任意 READ_ACK 立即锁定终止扫描；自动重连加6次退避重试(2/4/6/8/10s)，修复 b60 连续崩溃后停摆16分钟问题。",
+     "minOSVersion": "16.0",
+     "sha256": "fc5cd5ac5afef77a53eee5c55f54607c4d70f7b6114daa713d95a495f674e2c7"
+    },
+    {
+     "version": "1.2.15",
+     "build": 60,
+     "date": "2026-12-02T16:29:33Z",
+     "size": 1279362,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "counter 步长修正：b59 六次连接六次重复——第1帧 it=3 存活、第2帧 it=4 必断链，零 RX。对照 b55 官方抓包 counter 3,5,7,…（每次+2，请求/应答共享链）——车机期望 App 连续 READ 用奇数 counter +2，我们默认每帧+1（3,4,5…）触发协议违例断链。b60 强制按 3,5,7,9… 发 READ（每次连接重置），继续变体扫描与断链自动重连。",
+     "minOSVersion": "16.0",
+     "sha256": "bc09818c7a4ccdb8330d83bb322b87a6cb86feaf3d7d386c47e4fde624ef5ed0"
+    },
+    {
+     "version": "1.2.14",
+     "build": 59,
+     "date": "2026-12-02T15:31:19Z",
+     "size": 1279115,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "k2 变体扫描 + 断链自动重连续扫：b58 归因实锤——READ 必须走 k2（k1 全被车机静默丢弃，这才是 b53/b54 零应答的真正根因），而 k2 READ (板04,寄0x65,len2) 的请求内容让 2024 固件崩溃断链（0.23s 主动断开）。官方 App 重连同为 k2 READ 且收到 200+ 响应 → 差异在请求内容。b59 逐变体扫描 12 组 (板,寄存器,长度) 组合，变体无效触发断链时 2s 后自动重连继续下一项。",
+     "minOSVersion": "16.0",
+     "sha256": "e79a6ba3070838bb21cb26bedbfcabe4d351e8e5839cf690bdaf61b348257d93"
+    },
+    {
+     "version": "1.2.13",
+     "build": 58,
+     "date": "2026-12-02T15:13:33Z",
+     "size": 1279750,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "链路归因探针 + RSSI 采样：b57 实锤扫描期间车机侧 radio 级断链（connection timed out），且 5D01 由 k1 直接解开（免按键重连模式车机说 k1），k2 READ 嫌疑最大。b58 改为分阶段单帧探针：静默10s对照 → 单帧 k1 READ 等5s → 单帧 k2 READ 等5s，日志停在哪个阶段凶手就是哪个变量；连接期间每5秒采样 RSSI，量化弱信号影响。",
+     "minOSVersion": "16.0",
+     "sha256": "7de19c98a0a949d58a284662ddd9789adaf9fa52524621ad7a5d8bce01b3e4e7"
+    },
+    {
+     "version": "1.2.12",
+     "build": 57,
+     "date": "2026-12-02T14:41:18Z",
+     "size": 1279961,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "扫描节奏改造 + 断链可见性：b56 实证扫描帧突发发送后车机静默且 12s 兜底从未触发，疑似车机对突发 READ 主动断链。b57 把 16 帧双链扫描改为心跳节奏逐帧发送（约 0.85s 一帧，对齐官方 App 读请求节奏），兜底延长到 30s；GATT 断链无条件打日志（含 iOS 上报的错误原因），确诊车机是否对 READ 主动断链。",
+     "minOSVersion": "16.0",
+     "sha256": "49bd2f7271f9cdd93b0ac7e087cb6861b9c006329f30d896706e07037d67dce8"
+    },
+    {
+     "version": "1.2.11",
+     "build": 56,
+     "date": "2026-12-02T13:20:00Z",
+     "size": 1278689,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "遥测零应答根因修复：5D01 落表后切换 k2=sha1(appKey,ble) 密钥链（官方 App 全程 k2，b55 抓包实证），目标板扫描升级为 k2/k1 双链 16 帧（8 组寻址 × 2 链），任一链命中即锁定并自适应切换；RX 解密双试改为对称（k1↔k2 双向）。",
+     "minOSVersion": "16.0",
+     "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
+    },
+    {
+     "version": "1.2.10",
+     "build": 55,
+     "date": "2026-12-02T12:30:28Z",
+     "size": 1278689,
+     "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+     "localizedDescription": "新增被动抓包模式（设置页）：开启后本软件连接车机只监听不发送任何帧，随后打开九号官方 App 连接车辆，本软件记录车机返回的每一帧原始数据并上传，用于校准 2024 款遥测协议（判定 V3/老协议格式、密钥派生试解）。普通连接逻辑不受影响。",
+     "minOSVersion": "16.0",
+     "sha256": "9473142ac216ad04235355c76719597ccf26aae9a9091b8339d43edc00126d7a"
     }
-  ]
+   ]
+  }
+ ]
 }

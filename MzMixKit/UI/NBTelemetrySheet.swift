@@ -4,7 +4,7 @@ import SwiftUI
 /// 身份读取 → 临时配对（按键确认）/ 密钥登录 → 认证 → 连续刷新（快层 2Hz/中层 2s/慢层 30s/胎压 2s）
 /// 要素卡 + 限速快捷开关 + 运行日志。
 struct NBTelemetrySheet: View {
-    @StateObject private var nb = NBSession(deviceName: "0WDAB2416J4314")
+    @ObservedObject private var nb = NBSession.shared
     @Environment(\.dismiss) private var dismiss
     @State private var devices: [DiscoveredDevice] = []
     @State private var pairingNote = ""

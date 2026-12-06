@@ -4,6 +4,9 @@ import Combine
 /// NB Encryption2 会话（对齐 nbdebug.js NbSession + 连续刷新 b91/b114）
 /// v1.3.0：独立 CoreBluetoothTransport 实例（独立 GATT 会话），与 legacy DashboardController 互不影响。
 final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
+    /// 共享单例：主屏仪表与 NB 控制台共用同一 GATT 会话（b65，网页版单页同源）
+    static let shared = NBSession(deviceName: "0WDAB2416J4314")
+
     // MARK: - 对外状态（UI 绑定）
     @Published var statusText = "未连接"
     @Published var identity: NBIdentity?
