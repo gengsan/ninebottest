@@ -11,6 +11,38 @@ struct NBTelemetrySheet: View {
     @State private var keyInput = ""
     @State private var busy = false
 
+    // MARK: v1.4.6 新增状态
+    // 限速读取
+    @State private var speedStateText = "—"
+    // BFG 容量档位配置
+    @State private var bfgCapIndex = 2
+    @State private var bfgVoltage = 0
+    @State private var bfgProbeText = "尚未探测"
+    @State private var bfgBusy = false
+    @State private var bfgConfirm = false
+    @State private var bfgConfirmMessage = ""
+    // 固件型号 / 车型目录
+    @State private var selectedProfile = "未测试固件"
+    // 操作列表 / OTA
+    @State private var selectedFwName = ""
+    @State private var otaConfirm1 = false
+    @State private var otaConfirm2 = false
+    @State private var otaBusy = false
+    @State private var otaStage = ""
+    @State private var otaPercent = 0
+    // BMS 扫描
+    @State private var bmsBusy = false
+    @State private var bmsSummary = "尚未扫描"
+
+    private var pendingFw: NBFirmwareMeta? { NBFirmwareCatalog.find(selectedFwName) }
+    private var pendingFwLabel: String { pendingFw?.label ?? selectedFwName }
+    private var pendingFwBoard: String { pendingFw?.board ?? "DIS" }
+
+    private var bfgProfile: Int { NBBfg.makeProfile(capacityIndex: bfgCapIndex, voltageCode: bfgVoltage) }
+    private var bfgAh: Double {
+        (bfgCapIndex == 5 && bfgVoltage == 2) ? 24.5 : NBBfg.coreAh[bfgCapIndex]
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -19,7 +51,15 @@ struct NBTelemetrySheet: View {
                     if nb.identity == nil && !nb.connecting { deviceList }
                     if let id = nb.identity { identityCard(id) }
                     if !nb.authenticated { authActions }
-                    if nb.authenticated { telemetryCards; speedLockCard }
+                    if nb.authenticated {
+                        telemetryCards
+                        speedLockCard
+                        speedStateCard
+                        bfgCard
+                        firmwareCard
+                        otaCard
+                        bmsCard
+                    }
                     logCard
                 }
                 .padding()
@@ -36,6 +76,24 @@ struct NBTelemetrySheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .alert("确认固件写入 · 第 1 次", isPresented: $otaConfirm1) {
+            Button("取消", role: .cancel) {}
+            Button("继续", role: .destructive) { otaConfirm2 = true }
+        } message: {
+            Text("即将写入 \(pendingFwLabel)。请确认车型、板号与固件完全匹配；写错可能导致仪表失效。")
+        }
+        .alert("确认固件写入 · 第 2 次（最终）", isPresented: $otaConfirm2) {
+            Button("取消", role: .cancel) {}
+            Button("确认写入", role: .destructive) { Task { await runOta() } }
+        } message: {
+            Text("再次确认：写入 \(pendingFwLabel) 到 \(pendingFwBoard)。此操作不可撤销，写入中请勿断开蓝牙。")
+        }
+        .alert("确认写入 BFG 容量档位", isPresented: $bfgConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("写入", role: .destructive) { Task { await writeBfgProfile() } }
+        } message: {
+            Text(bfgConfirmMessage)
+        }
         .onAppear {
             _ = NBSelfTest.run()
             loadStoredKey()
@@ -326,6 +384,253 @@ struct NBTelemetrySheet: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
+    // MARK: - v1.4.6 新增板块（对齐网页端 NB 页签）
+
+    /// 限速开关下方：读取当前限速状态
+    private var speedStateCard: some View {
+        HStack(spacing: 8) {
+            Text("当前限速：\(speedStateText)")
+                .font(.caption.monospaced())
+            Spacer()
+            Button("读取当前状态") { Task { await readSpeed() } }
+                .font(.caption)
+                .buttonStyle(.bordered).tint(.cyan)
+                .disabled(otaBusy)
+        }
+    }
+
+    /// BFG 容量档位配置
+    private var bfgCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("BFG 容量档位配置").font(.subheadline.weight(.semibold))
+            HStack(spacing: 12) {
+                VStack(alignment: .leading) {
+                    Text("电压档").font(.caption2).foregroundStyle(.gray)
+                    Picker("电压档", selection: $bfgVoltage) {
+                        Text("72V").tag(0); Text("60V").tag(1); Text("48V").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                VStack(alignment: .leading) {
+                    Text("容量档 index（\(Int(bfgAh))Ah）").font(.caption2).foregroundStyle(.gray)
+                    Picker("容量档", selection: $bfgCapIndex) {
+                        ForEach(0..<16, id: \.self) { i in
+                            Text("\(i) · \(Int(NBBfg.coreAh[i]))Ah").tag(i)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+            }
+            Text("目标 Profile = 0x\(String(format: "%02X", bfgProfile))（\(NBBfg.voltageLabel(profile: bfgProfile)) · \(bfgAh)Ah）")
+                .font(.caption.monospaced()).foregroundStyle(.cyan)
+            Text(bfgProbeText).font(.caption2).foregroundStyle(.gray).lineLimit(4)
+            HStack(spacing: 8) {
+                Button("只读探测") { Task { await probeBfg() } }
+                    .buttonStyle(.bordered).tint(.cyan)
+                    .disabled(bfgBusy || otaBusy)
+                Button("写入档位") {
+                    bfgConfirmMessage = "写入 Profile 0x\(String(format: "%02X", bfgProfile))（\(NBBfg.voltageLabel(profile: bfgProfile)) · \(bfgAh)Ah）。容量是离散档位，写后需整车下电静置 10 秒重启并充满一次电收敛。写入以回读为准。"
+                    bfgConfirm = true
+                }
+                .buttonStyle(.bordered).tint(.orange)
+                .disabled(bfgBusy || otaBusy)
+                if bfgBusy { ProgressView().scaleEffect(0.8) }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
+    /// 固件型号 + 车型目录
+    private var firmwareCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("固件型号 / 车型目录").font(.subheadline.weight(.semibold))
+            if let sn = nb.identity?.serial {
+                let names = NBModelCatalog.modelNames(for: sn)
+                Text("SN \(sn)").font(.caption.monospaced())
+                Text(names.isEmpty ? "车型：未收录（SN 前四位无匹配）" : "车型：\(names.joined(separator: " / "))")
+                    .font(.caption).foregroundStyle(names.isEmpty ? .gray : .green)
+                if let auto = NBModelCatalog.autoProfile(for: sn) {
+                    Button("采用推荐方案：\(auto)") { selectedProfile = auto }
+                        .font(.caption).buttonStyle(.bordered).tint(.cyan)
+                }
+            }
+            Picker("固件方案", selection: $selectedProfile) {
+                ForEach(NBFirmwareCatalog.profiles, id: \.self) { Text($0).tag($0) }
+            }
+            .pickerStyle(.menu)
+            let assets = NBFirmwareCatalog.assets(for: selectedProfile)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("原厂：\(assets.stock.map { NBFirmwareCatalog.find($0)?.label ?? $0 } ?? "—")").font(.caption2).foregroundStyle(.gray)
+                Text("解速：\(assets.speed.map { NBFirmwareCatalog.find($0)?.label ?? $0 } ?? "—")").font(.caption2).foregroundStyle(.gray)
+                if assets.hasTft {
+                    Text("TFT：\(assets.tft.map { NBFirmwareCatalog.find($0)?.label ?? $0 } ?? "—")").font(.caption2).foregroundStyle(.gray)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
+    /// 操作列表（固件写入）
+    private var otaCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("操作列表 · 固件写入").font(.subheadline.weight(.semibold))
+            Text("选择固件（在线下载 + SHA256 校验，双重确认后写入）").font(.caption2).foregroundStyle(.gray)
+            Picker("固件", selection: $selectedFwName) {
+                Text("— 请选择 —").tag("")
+                ForEach(NBFirmwareCatalog.items, id: \.name) { fw in
+                    Text("[\(fw.board)] \(fw.label)").tag(fw.name)
+                }
+            }
+            .pickerStyle(.menu)
+            if let fw = pendingFw {
+                Text("\(fw.name) · \(fw.size / 1024)KB · \(fw.board)").font(.caption2).foregroundStyle(.gray)
+            }
+            HStack(spacing: 8) {
+                Button("写入 DIS 仪表") {
+                    if selectedFwName.isEmpty { otaStage = "请先选择固件"; return }
+                    otaConfirm1 = true
+                }
+                .buttonStyle(.borderedProminent).tint(.orange)
+                .disabled(otaBusy || selectedFwName.isEmpty)
+                Button("写入 TFT 彩屏") {
+                    selectedFwName = "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin"
+                    otaConfirm1 = true
+                }
+                .buttonStyle(.bordered).tint(.purple)
+                .disabled(otaBusy)
+            }
+            if otaBusy {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(otaStage).font(.caption2).foregroundStyle(.orange).lineLimit(2)
+                    ProgressView(value: Double(otaPercent), total: 100)
+                    Text("\(otaPercent)%").font(.caption2.monospaced())
+                }
+            }
+            Text("⚠️ 写固件有变砖风险，务必确认车型/板号匹配，写入中保持蓝牙连接。").font(.caption2).foregroundStyle(.red)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
+    /// BMS 基准参数扫描
+    private var bmsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("BMS 基准参数扫描").font(.subheadline.weight(.semibold))
+            Text(bmsSummary).font(.caption2).foregroundStyle(.gray).lineLimit(3)
+            Button(bmsBusy ? "扫描中…" : "扫描寄存器（约 20-40 秒）") { Task { await probeBms() } }
+                .font(.caption).buttonStyle(.bordered).tint(.cyan)
+                .disabled(bmsBusy || otaBusy)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
+    // MARK: 新板块操作
+
+    private func readSpeed() async {
+        do {
+            let (lock, rated) = try await nb.readSpeedState()
+            speedStateText = lock == 0 ? "不限速（额定 \(String(format: "%.0f", rated)) km/h）"
+                                       : "\(lock) km/h（额定 \(String(format: "%.0f", rated)) km/h）"
+        } catch {
+            speedStateText = "读取失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func probeBfg() async {
+        bfgBusy = true
+        bfgProbeText = "探测中…"
+        do {
+            let f = try await nb.readRegister(board: 0x10, reg: 0x00, length: 1, timeoutMs: 4000)
+            let profile = f.count >= 8 ? Int(f[7]) : -1
+            if profile >= 0 {
+                bfgCapIndex = (profile >> 4) & 0x0F
+                bfgVoltage = profile & 0x0F
+                bfgProbeText = "当前 Profile=0x\(String(format: "%02X", profile))（\(NBBfg.voltageLabel(profile: profile)) · \(NBBfg.expectedAh(profile: profile))Ah）— 已回填档位"
+            } else {
+                bfgProbeText = "BFG 板 0x10 无应答（可能不支持或 SN 只读）"
+            }
+        } catch {
+            bfgProbeText = "探测失败：\(error.localizedDescription)"
+        }
+        bfgBusy = false
+    }
+
+    private func writeBfgProfile() async {
+        bfgBusy = true
+        do {
+            _ = try await nb.writeBfgProfile(bfgProfile)
+            bfgProbeText = "✅ 写入成功 Profile 0x\(String(format: "%02X", bfgProfile))。请下电静置 10 秒重启并充满一次电收敛。"
+        } catch {
+            bfgProbeText = "写入失败：\(error.localizedDescription)"
+        }
+        bfgBusy = false
+    }
+
+    private func runOta() async {
+        guard let fw = pendingFw else { return }
+        otaBusy = true
+        otaStage = "下载固件 \(fw.label)…"
+        otaPercent = 0
+        nb.stopContinuous()
+        do {
+            let bytes = try await NBFirmwareDownloader.shared.download(fw)
+            otaStage = "校验通过，开始 \(fw.board) OTA…"
+            if fw.board == "TFT" {
+                try await nb.runTftOta(bytes, onStage: { s in
+                    DispatchQueue.main.async { otaStage = s }
+                }, onProgress: { pct, _, _ in
+                    DispatchQueue.main.async { otaPercent = pct }
+                })
+            } else {
+                try await nb.runDisOta(bytes, onStage: { s in
+                    DispatchQueue.main.async { otaStage = s }
+                }, onProgress: { pct, _, _ in
+                    DispatchQueue.main.async { otaPercent = pct }
+                })
+            }
+            otaStage = "✅ \(fw.label) 写入完成"
+        } catch {
+            otaStage = "❌ OTA 失败：\(error.localizedDescription)"
+        }
+        otaBusy = false
+    }
+
+    private func probeBms() async {
+        bmsBusy = true
+        bmsSummary = "扫描中…（板0x04 基础段 + 板0x01 参数/扩展段）"
+        var hits = 0
+        var misses = 0
+        nb.stopContinuous()
+        let segments: [(board: UInt8, regs: Range<UInt8>)] = [
+            (0x04, 0x01..<0x15), (0x01, 0x30..<0x46), (0x01, 0x80..<0x90)
+        ]
+        for seg in segments {
+            for reg in seg.regs {
+                do {
+                    let f = try await nb.readRegister(board: seg.board, reg: reg, length: 2, timeoutMs: 700)
+                    let data = Array(f.dropFirst(7))
+                    if data.count >= 2 {
+                        let raw = Int(data[0]) | (Int(data[1]) << 8)
+                        nb.log("[BMS扫描] 板0x\(String(format: "%02X", seg.board)) 寄0x\(String(format: "%02X", reg)) raw=\(raw)")
+                    }
+                    hits += 1
+                } catch {
+                    misses += 1
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
+        }
+        bmsSummary = "扫描完成：\(hits) 项有应答 / \(misses) 项超时。候选解读见运行日志。"
+        bmsBusy = false
     }
 
     // MARK: 日志

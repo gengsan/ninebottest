@@ -337,6 +337,176 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         log("限速锁已写入 \(v == 0 ? "0（不限速）" : "\(v) km/h")")
     }
 
+    // MARK: - IAP / OTA 底层（v1.4.6，对齐 nbdebug.js sendIapAndWait / runDisOta / runTftOta）
+
+    /// 读当前限速状态（0x93 用户锁 + 0x48 额定上限合读）
+    func readSpeedState() async throws -> (lock: Int, rated: Double) {
+        let f93 = try await readRegister(board: NBConstants.disBoardId, reg: 0x93, length: 2)
+        let f48 = try await readRegister(board: NBConstants.disBoardId, reg: 0x48, length: 2)
+        let lock = f93.count >= 9 ? NBIAP.readIntLE(Array(f93[7...]), 0) : -1
+        let raw48 = f48.count >= 9 ? NBIAP.readU16LE(Array(f48[7...]), 0) : 0
+        return (lock, Double(raw48) * 0.1)
+    }
+
+    /// BFG 计量模块容量档位写入——板 0x10，无内层 [len] 前缀（对齐 writeBfgProfile）
+    func writeBfgProfile(_ profile: Int, timeoutMs: Int = 4000) async throws -> [UInt8] {
+        guard authenticated else { throw NBError.notAuthenticated("车辆尚未完成 Encryption2 认证") }
+        let plain = NBProtocol.buildBoardPlainFrame(board: 0x10, command: 0x02, index: 0x00,
+                                                    data: [UInt8(profile & 0xFF)])
+        log("BFG-WRITE TX：\(nbHex(plain))（板0x10 寄0x00 profile=0x\(String(format: "%02X", profile & 0xFF))）")
+        let p = try newPending(predicate: { f in f.count >= 8 && f[5] == 0x05 && f[4] == 0x10 },
+                               timeoutMs: timeoutMs, isInitial: false)
+        try sendRequest(plain, p)
+        let f = try await awaitPending(p)
+        log("BFG-WRITE ACK bResult=0x\(String(format: "%02X", f[7]))")
+        return f
+    }
+
+    /// IAP 帧发送并等待应答（对齐 sendIapAndWait）
+    private func sendIapAndWait(board: UInt8, cmd: UInt8, index: UInt8, data: [UInt8],
+                                timeoutMs: Int, stage: String, minAckIndex: Int = -1) async throws -> [UInt8] {
+        let p = try newPending(predicate: { f in
+            guard f.count >= 7, f[3] == board, f[4] == NBIAP.protocol2BtId, NBIAP.isIapAckCommand(f[5]) else { return false }
+            if minAckIndex < 0 || (f[6] & 0xFF) != 0 { return true }
+            guard f.count >= 11 else { return true }
+            return NBIAP.readIntLE(f, 7) >= minAckIndex
+        }, timeoutMs: timeoutMs, isInitial: false)
+        let plain = NBProtocol.buildBoardPlainFrame(board: board, command: cmd, index: index, data: data)
+        try sendRequest(plain, p)
+        do {
+            return try await awaitPending(p)
+        } catch {
+            throw NBError.notAuthenticated("\(stage) 失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// IAP 帧发送不等应答（对齐 sendIapNoWait）
+    private func sendIapNoWait(board: UInt8, cmd: UInt8, index: UInt8, data: [UInt8]) throws {
+        let plain = NBProtocol.buildBoardPlainFrame(board: board, command: cmd, index: index, data: data)
+        let ctr = try nextCounter()
+        writeWire(try enc.encryptFrame(counter: ctr, plain: plain))
+    }
+
+    private func requireIapSuccess(_ r: [UInt8], _ stage: String) throws {
+        guard r.count >= 7 else { throw NBError.notAuthenticated("\(stage) 应答过短") }
+        guard r[6] == 0 else { throw NBError.notAuthenticated("\(stage) 被设备拒绝 status=\(r[6])") }
+    }
+
+    /// DIS 固件 OTA 写入（对齐 runDisOta）
+    func runDisOta(_ fw: [UInt8], onStage: @escaping (String) -> Void,
+                   onProgress: @escaping (Int, Int, Int) -> Void) async throws {
+        let crc = NBIAP.crc(fw)
+        let packetCount = (fw.count + 127) / 128
+        onStage("DIS OTA：IAP BEGIN，size=\(fw.count)，packets=\(packetCount)")
+        let begin = try await sendIapAndWait(board: NBIAP.disBoard, cmd: NBIAP.cmdBegin, index: 0,
+            data: [UInt8(fw.count & 0xFF), UInt8((fw.count >> 8) & 0xFF),
+                   UInt8((fw.count >> 16) & 0xFF), UInt8((fw.count >> 24) & 0xFF)],
+            timeoutMs: 3000, stage: "DIS IAP BEGIN", minAckIndex: -1)
+        try requireIapSuccess(begin, "DIS IAP BEGIN")
+
+        var retry = 0
+        var i = 0
+        while i < packetCount {
+            let off = i * 128
+            let len = min(128, fw.count - off)
+            var chunk = Array(fw[off..<(off + len)])
+            while chunk.count < 128 { chunk.append(0) }
+            let resp = try await sendIapAndWait(board: NBIAP.disBoard, cmd: NBIAP.cmdWrite,
+                index: UInt8(i & 0xFF), data: chunk, timeoutMs: 5000, stage: "DIS IAP WRITE \(i)", minAckIndex: -1)
+            let status = resp[6] & 0xFF
+            if status == 5 && retry < 3 {
+                retry += 1
+                onStage("DIS 请求重传第 \(i + 1) 包，重试 \(retry)/3")
+                continue
+            }
+            if status != 0 { throw NBError.notAuthenticated("DIS IAP WRITE 失败 status=\(status) packet=\(i)") }
+            retry = 0
+            let pct = min(99, (i + 1) * 100 / packetCount)
+            onProgress(pct, i + 1, packetCount)
+            i += 1
+        }
+
+        onStage("DIS 分包完成，发送 IAP CRC 0x\(String(format: "%08X", crc))")
+        let cb: [UInt8] = [UInt8(crc & 0xFF), UInt8((crc >> 8) & 0xFF), UInt8((crc >> 16) & 0xFF), UInt8((crc >> 24) & 0xFF)]
+        try requireIapSuccess(try await sendIapAndWait(board: NBIAP.disBoard, cmd: NBIAP.cmdCrc, index: 0,
+            data: cb, timeoutMs: 5000, stage: "DIS IAP CRC", minAckIndex: -1), "DIS IAP CRC")
+        onStage("DIS IAP CRC 成功，发送 IAP RESET")
+        try sendIapNoWait(board: NBIAP.disBoard, cmd: NBIAP.cmdReset, index: 0, data: [])
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        onProgress(100, packetCount, packetCount)
+        onStage("DIS OTA 完成；若蓝牙断开，等待仪表重启")
+    }
+
+    /// TFT 固件 OTA 写入（对齐 runTftOta，含 MD5 / 断点续传 / responsePackCount）
+    func runTftOta(_ fw: [UInt8], onStage: @escaping (String) -> Void,
+                   onProgress: @escaping (Int, Int, Int) -> Void) async throws {
+        let md5 = NBIAP.md5(fw)
+        let crc = NBIAP.crc(fw)
+        var beginPayload: [UInt8] = [UInt8(fw.count & 0xFF), UInt8((fw.count >> 8) & 0xFF),
+                                     UInt8((fw.count >> 16) & 0xFF), UInt8((fw.count >> 24) & 0xFF)]
+        beginPayload.append(contentsOf: md5)
+        onStage("TFT OTA：trans_mode=5，IAP BEGIN，size=\(fw.count)")
+        let br = try await sendIapAndWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdBegin, index: 0,
+            data: beginPayload, timeoutMs: 5000, stage: "TFT IAP BEGIN", minAckIndex: -1)
+        try requireIapSuccess(br, "TFT IAP BEGIN")
+
+        let bd = Array(br.dropFirst(7))
+        let newProtocol = bd.count >= 3
+        let responsePacketCount = newProtocol ? NBIAP.readU16LE(bd, 1) : 0
+        var resumeIndex = 0
+        if newProtocol && bd.count >= 7 && (bd[6] & 0x80) == 0 { resumeIndex = NBIAP.readIntLE(bd, 3) }
+        let packetCount = (fw.count + 127) / 128
+        var idx = resumeIndex > 0 ? resumeIndex + 1 : 0
+        guard idx >= 0 && idx <= packetCount else {
+            throw NBError.notAuthenticated("TFT 断点索引非法：\(resumeIndex)/\(packetCount)")
+        }
+        onStage("TFT IAP BEGIN 成功；responsePackCount=\(responsePacketCount)，resumeIndex=\(resumeIndex)，共 \(packetCount) 包")
+
+        var retry = 0
+        var lastPct = -1
+        while idx < packetCount {
+            let off = idx * 128
+            let len = min(128, fw.count - off)
+            let chunk = Array(fw[off..<(off + len)])
+            let needResponse = !newProtocol || responsePacketCount == 0 || ((idx + 1) % responsePacketCount == 0) || idx == packetCount - 1
+            let indexField: UInt8 = !newProtocol ? UInt8(idx & 0xFF) : (responsePacketCount > 0 ? UInt8(idx % responsePacketCount) : 0)
+            var ackStatus = 0
+            var ackIndex = idx
+            if needResponse {
+                let minAck = newProtocol && responsePacketCount > 0 ? max(0, idx - responsePacketCount + 1) : idx
+                let rr = try await sendIapAndWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdWrite,
+                    index: indexField, data: chunk, timeoutMs: 5000, stage: "TFT IAP WRITE \(idx)", minAckIndex: minAck)
+                ackStatus = rr[6] & 0xFF
+                let rd = Array(rr.dropFirst(7))
+                if rd.count >= 4 { ackIndex = NBIAP.readIntLE(rd, 0) }
+            } else {
+                try sendIapNoWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdWrite, index: indexField, data: chunk)
+            }
+            if ackStatus == 5 && retry < 3 {
+                retry += 1
+                idx = (ackIndex >= 0 && ackIndex < packetCount) ? ackIndex + 1 : idx + 1
+                onStage("TFT 请求重传；已重试 \(retry)/3，从包 \(idx) 继续")
+                continue
+            }
+            if ackStatus != 0 { throw NBError.notAuthenticated("TFT IAP WRITE 失败 status=\(ackStatus) packet=\(idx)") }
+            retry = 0
+            idx += 1
+            let pct = min(99, idx * 100 / packetCount)
+            if pct != lastPct || idx == packetCount { onProgress(pct, idx, packetCount); lastPct = pct }
+            if idx < packetCount { try await Task.sleep(nanoseconds: 10_000_000) }
+        }
+
+        onStage("TFT 分包完成，发送 IAP CRC 0x\(String(format: "%08X", crc))")
+        let cb: [UInt8] = [UInt8(crc & 0xFF), UInt8((crc >> 8) & 0xFF), UInt8((crc >> 16) & 0xFF), UInt8((crc >> 24) & 0xFF)]
+        try requireIapSuccess(try await sendIapAndWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdCrc, index: 0,
+            data: cb, timeoutMs: 5000, stage: "TFT IAP CRC", minAckIndex: -1), "TFT IAP CRC")
+        onStage("TFT IAP CRC 成功，发送 IAP RESET")
+        try sendIapNoWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdReset, index: 0, data: [])
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        onProgress(100, packetCount, packetCount)
+        onStage("TFT OTA 完成；若蓝牙断开，等待仪表重启")
+    }
+
     // MARK: - 连续刷新（b91/b114 分层轮询）
 
     func startContinuous() {
