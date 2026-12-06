@@ -823,9 +823,8 @@ enum NBDashThemes {
         let dd = d
         let portrait = d.portrait
         ctx.saveGState()
-        // 翻转成 web 语义坐标（y 向下）
-        ctx.translateBy(x: 0, y: H)
-        ctx.scaleBy(x: 1, y: -1)
+        // b66 修复：UIGraphicsImageRenderer 的 context 已是 UIKit 语义（原点左上、y 向下），
+        // 与网页 canvas 一致；此处不得再翻转，否则整幅仪表上下颠倒（b65 引入的镜像 bug）。
         if portrait {
             // 竖屏：每帧整幅铺底色（防上一帧残影，对齐 web b119），主视觉 clip 上半区
             let visH = H * (H <= 800 ? 0.45 : 0.47)
