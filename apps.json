@@ -16,12 +16,12 @@
         {
           "version": "1.4.16",
           "build": 81,
-          "date": "2026-12-06T12:55:00Z",
-          "size": 0,
+          "date": "2026-12-06T12:51:07Z",
+          "size": 7750948,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b80 恢复模拟骑行按钮（顶部「模拟骑行」文字提示保持移除）+ b81 移除启动时「发现新版本」弹窗提示（更新走重新侧载安装）。其余继承 b79：总里程替代纵向G、主题缩略图墙、8 要素卡单行 + 仪表增高、速度两侧要素卡、后台省电。",
           "minOSVersion": "16.0",
-          "sha256": "placeholder"
+          "sha256": "ec75a2056b96c5609f58a32631c0011c98abf57669768f3ad79d2ffc3e2d49a1"
         },
         {
           "version": "1.4.15",
