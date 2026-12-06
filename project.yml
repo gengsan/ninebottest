@@ -23,6 +23,12 @@ targets:
       - path: MzMixKit
         excludes:
           - Info.plist
+          - fw
+    # 13 个固件（6.5MB）作为 folder reference 内嵌进 App bundle，运行时离线读取，
+    # 保留 fw/ 子目录结构 → Bundle.main.url(forResource:..., withExtension:"bin", subdirectory:"fw")
+    resources:
+      - path: MzMixKit/fw
+        type: folder
     settings:
       groups: [app]
     entitlements:

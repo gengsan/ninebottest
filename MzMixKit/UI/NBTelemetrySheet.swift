@@ -480,7 +480,7 @@ struct NBTelemetrySheet: View {
     private var otaCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("操作列表 · 固件写入").font(.subheadline.weight(.semibold))
-            Text("选择固件（在线下载 + SHA256 校验，双重确认后写入）").font(.caption2).foregroundStyle(.gray)
+            Text("选择固件（已内置 13 款 · 离线可用 · SHA256 校验 · 双重确认后写入）").font(.caption2).foregroundStyle(.gray)
             Picker("固件", selection: $selectedFwName) {
                 Text("— 请选择 —").tag("")
                 ForEach(NBFirmwareCatalog.items, id: \.name) { fw in
@@ -489,7 +489,8 @@ struct NBTelemetrySheet: View {
             }
             .pickerStyle(.menu)
             if let fw = pendingFw {
-                Text("\(fw.name) · \(fw.size / 1024)KB · \(fw.board)").font(.caption2).foregroundStyle(.gray)
+                Text("\(fw.name) · \(fw.size / 1024)KB · \(fw.board) · \(NBFirmwareCatalog.isEmbedded(fw.name) ? "✅已内置" : "⚠️在线兜底")")
+                    .font(.caption2).foregroundStyle(NBFirmwareCatalog.isEmbedded(fw.name) ? .green : .orange)
             }
             HStack(spacing: 8) {
                 Button("写入 DIS 仪表") {
@@ -578,7 +579,7 @@ struct NBTelemetrySheet: View {
     private func runOta() async {
         guard let fw = pendingFw else { return }
         otaBusy = true
-        otaStage = "下载固件 \(fw.label)…"
+        otaStage = "读取内置固件 \(fw.label)…"
         otaPercent = 0
         nb.stopContinuous()
         do {

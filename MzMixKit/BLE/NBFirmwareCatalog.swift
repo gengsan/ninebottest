@@ -42,6 +42,11 @@ enum NBFirmwareCatalog {
 
     static func find(_ name: String) -> NBFirmwareMeta? { items.first { $0.name == name } }
 
+    /// 固件是否已随 IPA 内置（fw/ 资源目录）
+    static func isEmbedded(_ name: String) -> Bool {
+        Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "fw") != nil
+    }
+
     static func identify(sha256: String) -> NBFirmwareMeta? {
         let s = sha256.lowercased()
         return items.first { $0.sha256 == s }
