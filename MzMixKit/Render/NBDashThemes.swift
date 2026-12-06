@@ -132,8 +132,13 @@ func nbFont(_ spec: String) -> UIFont {
 /// 文本：y 为基线（canvas 语义），align = left/center/right，glow 可选辉光
 func nbTxt(_ ctx: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat,
            _ font: String, _ color: UIColor, _ align: String = "center", _ glow: UIColor? = nil) {
-    let italic = font.hasPrefix("italic")
-    let f = nbFont(font)
+    nbTxtFont(ctx, s, x, y, nbFont(font), color, align, glow, italic: font.hasPrefix("italic"))
+}
+
+/// 直接以 UIFont 绘制（nbFitTxt 缩字后使用）
+func nbTxtFont(_ ctx: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat,
+               _ f: UIFont, _ color: UIColor, _ align: String = "center", _ glow: UIColor? = nil,
+               italic: Bool = false) {
     let att = NSMutableAttributedString(string: s, attributes: [
         .font: f, .foregroundColor: color, .obliqueness: italic ? 0.22 : 0.0,
     ])
@@ -151,6 +156,23 @@ func nbTxt(_ ctx: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat,
     }
     CTLineDraw(line, ctx)
     ctx.restoreGState()
+}
+
+/// b82：数值自适应缩字——总里程等大数字（如 12345.6 km）右对齐时按可用宽度逐步缩小字号，
+/// 避免溢出格子/迷你卡与左侧标签叠字。对齐 web fitTxt。
+func nbFitTxt(_ ctx: CGContext, _ s: String, _ x: CGFloat, _ y: CGFloat, _ maxW: CGFloat,
+              _ weight: UInt, _ baseSize: CGFloat, mono: Bool,
+              _ color: UIColor, _ align: String = "center", _ glow: UIColor? = nil) {
+    let w: UIFont.Weight = weight >= 800 ? .heavy : weight >= 700 ? .bold : weight >= 600 ? .semibold : .regular
+    var size = baseSize
+    var f = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: w) : UIFont.systemFont(ofSize: size, weight: w)
+    while size > 9 {
+        let width = (s as NSString).size(withAttributes: [.font: f]).width
+        if width <= maxW { break }
+        size -= 1
+        f = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: w) : UIFont.systemFont(ofSize: size, weight: w)
+    }
+    nbTxtFont(ctx, s, x, y, f, color, align, glow)
 }
 
 func nbRoundRectPath(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r0: CGFloat) -> CGPath {
@@ -368,7 +390,7 @@ enum NBDashThemes {
 
         // b79：格子改单行（名称+数值同行），格子更矮 → 主视觉 visH 比例 0.45/0.47 → 0.59/0.578。
         // visH 必须与 render() 完全一致，否则主题裁剪区与格子区错位。
-        let visH = H * (compact ? 0.59 : 0.578)
+        // b82：visH 声明移到侧卡块之前（侧卡贴底坐标依赖它），此处只保留格子区消费。
         let gy = visH + (compact ? 10 : 14)
         let footerH: CGFloat = compact ? 92 : 120
         let footerTop = H - footerH
@@ -376,22 +398,27 @@ enum NBDashThemes {
         let cellW = (W - pad * 2 - gap) / 2
         let fValCell: CGFloat = compact ? 26 : 30
 
-        // 速度两侧要素卡（b79 新增，对齐 web-b125：速度数字大小不变，左右各一列 2 张迷你卡）
+        // 速度两侧要素卡（b79 新增；b82 重排）：
+        // 原两张卡垂直居中于主视觉（chipTop=visH*0.5-chipH-4），上下角落大片空置。
+        // b82 改为「贴顶+贴底」分布——左上电量/左下电压、右上功率/右下续航，
+        // 覆盖主视觉区上下角落；速度仍居中保持主地位。对齐 web-b128。
+        let visH = H * (compact ? 0.59 : 0.578)
         let chipW: CGFloat = compact ? 92 : 100, chipH: CGFloat = compact ? 40 : 46
         let chipTag: CGFloat = compact ? 11 : 12, chipVal: CGFloat = compact ? 16 : 18
-        let chipTop = visH * 0.5 - chipH - 4
+        let chipTopY = ruleY + 12                  // 上角落：紧贴顶部状态栏分隔线
+        let chipBottomY = visH - chipH - 10        // 下角落：贴主视觉区底（gy 之上）
         func sideChip(_ x: CGFloat, _ y: CGFloat, _ tag: String, _ val: String, _ col: UIColor) {
             nbFillRound(ctx, x, y, chipW, chipH, 9, cardBg)
             nbStrokeRound(ctx, x, y, chipW, chipH, 9, borderColor, 1)
             nbTxt(ctx, tag, x + 10, y + 15, "600 \(Int(chipTag))px sans-serif", muted, "left")
-            nbTxt(ctx, val, x + chipW - 10, y + chipH - 9, "700 \(Int(chipVal))px ui-monospace", col, "right")
+            nbFitTxt(ctx, val, x + chipW - 10, y + chipH - 9, chipW - 30, 700, chipVal, mono: true, col, "right")
         }
         let socColSide = d.battery == nil ? muted
             : (d.battery! <= 20 ? nbColor("#ef4444") : d.battery! <= 50 ? nbColor("#fbbf24") : green)
-        sideChip(pad, chipTop, "电量", nbNum(d.battery) + "%", socColSide)
-        sideChip(pad, chipTop + chipH + 8, "电压", nbNum(d.voltage, 1) + " V", muted)
-        sideChip(W - pad - chipW, chipTop, "功率", nbNum(d.power) + " W", neg ? green : accentTxt)
-        sideChip(W - pad - chipW, chipTop + chipH + 8, "续航", nbNum(d.range) + " km", green)
+        sideChip(pad, chipTopY, "电量", nbNum(d.battery) + "%", socColSide)
+        sideChip(pad, chipBottomY, "电压", nbNum(d.voltage, 1) + " V", muted)
+        sideChip(W - pad - chipW, chipTopY, "功率", nbNum(d.power) + " W", neg ? green : accentTxt)
+        sideChip(W - pad - chipW, chipBottomY, "续航", nbNum(d.range) + " km", green)
 
         let cells: [(String, String, UIColor)] = [
             ("里程", nbNum(d.trip, 2) + " km", fg),
@@ -411,7 +438,11 @@ enum NBDashThemes {
             nbStrokeRound(ctx, x, y, cellW, cellH, 12, borderColor, 1)
             let midY = y + cellH / 2
             nbTxt(ctx, cell.0, x + 14, midY + fTag * 0.35, "700 \(Int(fTag))px sans-serif", muted, "left")
-            nbTxt(ctx, cell.1, x + cellW - 14, midY + fValCell * 0.35, "800 \(Int(fValCell))px ui-monospace", cell.2, "right")
+            // b82：数值自适应缩字——可用宽 = 格子宽 - 左右内边距 - 标签宽 - 间隙，
+            // 总里程等大数字（12345.6 km）不再溢出格子或与标签叠字。对齐 web-b128。
+            let tagW = (cell.0 as NSString).size(withAttributes: [.font: nbFont("700 \(Int(fTag))px sans-serif")]).width
+            nbFitTxt(ctx, cell.1, x + cellW - 14, midY + fValCell * 0.35, cellW - 28 - tagW - 8,
+                     800, fValCell, mono: true, cell.2, "right")
         }
 
         // 底部信息区：SOC + 电量条 + 时长/电压 + 胎压/胎温

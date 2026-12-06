@@ -80,7 +80,17 @@ final class NBDashVM: ObservableObject {
         d.tireFront = 2.4; d.tireRear = 2.35; d.tireTempF = 31; d.tireTempR = 33
         d.durationSec = 1420; d.connected = true; d.clockSec = "12:00:00"; d.t = 0
         for t in NBDashThemes.THEMES {
-            thumbs[t.id] = NBDashThemes.renderImage(232, 132, t.id, d, scale: 1)
+            // b82 修复：主题主视觉字号/坐标按 848×480 主画布的绝对像素设计（速度数字 116~168px），
+            // 直接在 232×132 缩略图分辨率渲染会变成"速度数字占满整张缩略图"。
+            // 改为先按原尺寸渲染一帧，再等比缩小到 232×132——与主仪表观感一致。对齐 web-b128。
+            let full = NBDashThemes.renderImage(848, 480, t.id, d, scale: 1)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = true
+            let r = UIGraphicsImageRenderer(size: CGSize(width: 232, height: 132), format: fmt)
+            thumbs[t.id] = r.image { _ in
+                full.draw(in: CGRect(x: 0, y: 0, width: 232, height: 132))
+            }
         }
     }
 

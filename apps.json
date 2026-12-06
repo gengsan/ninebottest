@@ -14,6 +14,17 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.4.17",
+          "build": 82,
+          "date": "2026-12-06T13:14:44Z",
+          "size": 0,
+          "sha256": "PLACEHOLDER",
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "description": "web-b128/IPA b82：顶栏单行省略+设备卡紧凑化；竖屏速度侧卡修复渲染并改为贴顶贴底分布（消除上下空角）；格子与迷你卡数值自适应缩字（总里程大数字不溢出）；主题缩略图改 848x480 离屏渲染等比缩小（缩略图速度数字不再过大）。",
+          "localizedDescription": "b82：竖屏速度侧卡修复渲染并改为贴顶贴底分布（消除仪表上下空角，网页端同步）；格子与迷你卡数值自适应缩字（总里程大数字不溢出）；主题缩略图改 848x480 离屏渲染等比缩小（速度数字不再占满缩略图）。其余继承 b81/b79：总里程、主题缩略图墙、8 要素卡单行+仪表增高、后台省电、双扫描模式。",
+          "minOSVersion": "16.0"
+        },
+        {
           "version": "1.4.16",
           "build": 81,
           "date": "2026-12-06T12:51:07Z",
