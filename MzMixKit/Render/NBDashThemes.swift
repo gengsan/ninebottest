@@ -390,7 +390,8 @@ enum NBDashThemes {
 
         // b79：格子改单行（名称+数值同行），格子更矮 → 主视觉 visH 比例 0.45/0.47 → 0.59/0.578。
         // visH 必须与 render() 完全一致，否则主题裁剪区与格子区错位。
-        // b82：visH 声明移到侧卡块之前（侧卡贴底坐标依赖它），此处只保留格子区消费。
+        // b82：visH 同时被下方侧卡块消费（贴底坐标），声明必须在此（gy 之前、Swift 无变量提升）。
+        let visH = H * (compact ? 0.59 : 0.578)
         let gy = visH + (compact ? 10 : 14)
         let footerH: CGFloat = compact ? 92 : 120
         let footerTop = H - footerH
@@ -402,7 +403,6 @@ enum NBDashThemes {
         // 原两张卡垂直居中于主视觉（chipTop=visH*0.5-chipH-4），上下角落大片空置。
         // b82 改为「贴顶+贴底」分布——左上电量/左下电压、右上功率/右下续航，
         // 覆盖主视觉区上下角落；速度仍居中保持主地位。对齐 web-b128。
-        let visH = H * (compact ? 0.59 : 0.578)
         let chipW: CGFloat = compact ? 92 : 100, chipH: CGFloat = compact ? 40 : 46
         let chipTag: CGFloat = compact ? 11 : 12, chipVal: CGFloat = compact ? 16 : 18
         let chipTopY = ruleY + 12                  // 上角落：紧贴顶部状态栏分隔线
