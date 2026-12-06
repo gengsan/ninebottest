@@ -476,7 +476,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
                 let minAck = newProtocol && responsePacketCount > 0 ? max(0, idx - responsePacketCount + 1) : idx
                 let rr = try await sendIapAndWait(board: NBIAP.tftBoard, cmd: NBIAP.cmdWrite,
                     index: indexField, data: chunk, timeoutMs: 5000, stage: "TFT IAP WRITE \(idx)", minAckIndex: minAck)
-                ackStatus = rr[6] & 0xFF
+                ackStatus = Int(rr[6] & 0xFF)
                 let rd = Array(rr.dropFirst(7))
                 if rd.count >= 4 { ackIndex = NBIAP.readIntLE(rd, 0) }
             } else {
