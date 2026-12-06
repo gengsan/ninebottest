@@ -171,7 +171,9 @@ enum NBKeyStore {
     @discardableResult
     static func upsert(sn: String, deviceName: String, keyHex: String) -> Bool {
         let k = keyHex.uppercased()
-        guard k.count == 32, (k.unicodeScalars.allSatisfy { $0.isHexDigit }) else { return false }
+        guard k.count == 32, (k.unicodeScalars.allSatisfy { c in
+            (c.value >= 48 && c.value <= 57) || (c.value >= 65 && c.value <= 70) // 0-9 A-F
+        }) else { return false }
         var list = entries()
         let now = Date().timeIntervalSince1970 * 1000
         let idx = list.firstIndex {
