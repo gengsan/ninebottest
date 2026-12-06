@@ -16,12 +16,12 @@
         {
           "version": "1.4.3",
           "build": 68,
-          "date": "2026-12-06T04:05:00Z",
-          "size": 0,
+          "date": "2026-12-06T04:04:14Z",
+          "size": 1067713,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复遥测全部数据放大 256 倍（v1.4.3）：NBProtocol 解码字节权重误写为 (256<<8j) 导致车速/电量/电压/续航/功率整体放大 256 倍（车速显示好几百）。改为 (1<<8j) 与网页端 Math.pow(256,j) 对齐，各字段恢复正常值。",
           "minOSVersion": "16.0",
-          "sha256": "PLACEHOLDER"
+          "sha256": "2a7c89aa2a673f8b9883d200829f60ed29bf7b2124bc0d7935375862b582be93"
         },
         {
           "version": "1.4.2",
