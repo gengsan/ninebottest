@@ -38,10 +38,18 @@ struct NBTelemetrySheet: View {
         .preferredColorScheme(.dark)
         .onAppear {
             _ = NBSelfTest.run()
+            loadStoredKey()
             nb.onDeviceDiscovered = { d in
                 if !devices.contains(where: { $0.id == d.id }) { devices.append(d) }
             }
         }
+    }
+
+    /// 身份读取成功且有已存密钥时自动登录（v1.3.1：配对过/导入过即免按键免输入）
+    private func autoLoginIfStored() async {
+        guard nb.identity?.savedKey == true, let hex = storedKeyHex, !nb.authenticated else { return }
+        pairingNote = "检测到已存密钥，自动登录中…"
+        await doLogin(hex: hex)
     }
 
     // MARK: 状态卡
@@ -88,6 +96,7 @@ struct NBTelemetrySheet: View {
                     nb.connectSelected(id: d.id)
                     Task {
                         await nb.tryIdentifyWhenReady()
+                        await autoLoginIfStored()
                         busy = false
                     }
                 } label: {
@@ -126,20 +135,24 @@ struct NBTelemetrySheet: View {
         VStack(spacing: 8) {
             if nb.identity?.savedKey == true {
                 Button {
-                    loginWithSavedKey()
+                    loginWithStoredKey()
                 } label: {
-                    Text("用已保存密钥登录").frame(maxWidth: .infinity)
+                    Text(storedKeyHex != nil ? "用已存密钥登录（\(String(storedKeyHex!.prefix(4)))…\(String(storedKeyHex!.suffix(4)))）" : "用已保存密钥登录")
+                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.cyan)
-                .disabled(busy)
-                TextField("或粘贴 16 字节密钥（32 位 hex）", text: $keyInput)
-                    .font(.caption.monospaced())
-                    .textFieldStyle(.roundedBorder)
-                Button("用此密钥登录") { loginWithKeyInput() }
-                    .buttonStyle(.bordered)
-                    .disabled(busy || keyInput.count != 32)
+                .disabled(busy || storedKeyHex == nil)
             }
+            // v1.3.1：导入框常显——网页版配对密钥直接粘贴登录，免按车机按键
+            TextField("粘贴网页版/其他端配对密钥（32 位 hex）", text: $keyInput)
+                .font(.caption.monospaced())
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.characters)
+            Button("导入密钥并登录") { loginWithKeyInput() }
+                .buttonStyle(.bordered)
+                .disabled(busy || keyInput.count != 32)
             Button {
                 runPairing()
             } label: {
@@ -157,9 +170,23 @@ struct NBTelemetrySheet: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
     }
 
-    private func loginWithSavedKey() {
-        guard let hex = UserDefaults.standard.string(forKey: "mzmix.nb.key16") else {
-            pairingNote = "本机未保存过密钥，请临时配对"
+    @State private var storedKeyHex: String?
+
+    /// Keychain 优先，历史 UserDefaults 密钥自动迁移（v1.3.1）
+    private func loadStoredKey() {
+        if let k = NBKeyStore.loadHex() { storedKeyHex = k; return }
+        if let legacy = UserDefaults.standard.string(forKey: "mzmix.nb.key16"), legacy.count == 32 {
+            let bytes = hexBytes(legacy)
+            if bytes.count == 16 {
+                NBKeyStore.save(bytes)
+                storedKeyHex = legacy.uppercased()
+            }
+        }
+    }
+
+    private func loginWithStoredKey() {
+        guard let hex = storedKeyHex else {
+            pairingNote = "本机未保存过密钥，请临时配对或从网页版导入"
             return
         }
         runLogin(hex: hex)
@@ -170,23 +197,34 @@ struct NBTelemetrySheet: View {
     }
 
     private func runLogin(hex: String) {
-        guard hex.count == 32 else { return }
-        let bytes = (0..<16).compactMap { i -> UInt8? in
-            let s = hex.index(hex.startIndex, offsetBy: i * 2)
-            let e = hex.index(s, offsetBy: 2)
-            return UInt8(hex[s..<e], radix: 16)
-        }
         busy = true
         pairingNote = "密钥登录中…"
         Task {
-            do {
-                try await nb.login(key16: bytes)
-                pairingNote = ""
-                onAuthenticated()
-            } catch {
-                pairingNote = "登录失败：\(error.localizedDescription)"
-            }
+            await doLogin(hex: hex)
             busy = false
+        }
+    }
+
+    private func doLogin(hex: String) async {
+        guard hex.count == 32 else { return }
+        let bytes = hexBytes(hex)
+        guard bytes.count == 16 else { return }
+        do {
+            try await nb.login(key16: bytes)
+            pairingNote = ""
+            storedKeyHex = nbHex(bytes)
+            onAuthenticated()
+        } catch {
+            pairingNote = "登录失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func hexBytes(_ hex: String) -> [UInt8] {
+        let u = hex.uppercased()
+        return (0..<(u.count / 2)).compactMap { i -> UInt8? in
+            let s = u.index(u.startIndex, offsetBy: i * 2)
+            let e = u.index(s, offsetBy: 2)
+            return UInt8(u[s..<e], radix: 16)
         }
     }
 
@@ -198,9 +236,8 @@ struct NBTelemetrySheet: View {
                 let key = try await nb.pair { note in
                     DispatchQueue.main.async { pairingNote = note }
                 }
-                let hex = nbHex(key)
-                UserDefaults.standard.set(hex, forKey: "mzmix.nb.key16")
-                pairingNote = "配对成功，密钥已保存"
+                storedKeyHex = nbHex(key)
+                pairingNote = "配对成功，密钥已存 Keychain"
                 onAuthenticated()
             } catch {
                 pairingNote = "配对失败：\(error.localizedDescription)"

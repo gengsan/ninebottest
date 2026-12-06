@@ -62,8 +62,7 @@ struct NinebotBLECredentials: Codable, Equatable {
 }
 
 /// Keychain 封装。对齐 IPA 的 `KeychainCredentialStore`。
-enum KeychainCredentialStore {
-    private static let service = "com.gs.mzmixkit.ble"
+enum KeychainCredentialStore {    private static let service = "com.gs.mzmixkit.ble"
     private static let account = "vehicle"
 
     static func load() -> NinebotBLECredentials? {
@@ -111,5 +110,51 @@ enum KeychainCredentialStore {
         var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
         return item as? Data
+    }
+}
+
+/// NB Encryption2 配对密钥（16B password16）独立 Keychain 存储（v1.3.1）。
+/// 与老协议凭证（account=vehicle）分账户存放，互不影响。
+/// 来源三路：① IPA 临时配对成功；② 网页版配对密钥导入（32 位 hex，免按键登录）；③ 历史 UserDefaults 迁移。
+enum NBKeyStore {
+    private static let service = "com.gs.mzmixkit.ble"
+    private static let account = "nbkey16"
+
+    static func load() -> [UInt8]? {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, data.count == 16 else { return nil }
+        return [UInt8](data)
+    }
+
+    static func loadHex() -> String? { load().map { nbHex($0) } }
+
+    static func save(_ key16: [UInt8]) {
+        guard key16.count == 16 else { return }
+        delete()
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(key16),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func delete() {
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(q as CFDictionary)
     }
 }

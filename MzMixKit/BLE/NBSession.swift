@@ -225,6 +225,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         counter = 2
         highestReceived = -1
         try await authenticate()
+        NBKeyStore.save(key16) // v1.3.1：登录成功密钥入 Keychain，下次免输入
     }
 
     /// 临时配对（需车机按键确认）：3×5D 广播 → 5C secret → 等 5C 确认 → 重认证
@@ -253,6 +254,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         try enc.establish(password16: key16, auth16: id.authParam)
         try await authenticate()
         self.key16 = key16
+        NBKeyStore.save(key16) // v1.3.1：配对成功密钥入 Keychain
         return key16
     }
 
