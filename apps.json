@@ -16,9 +16,9 @@
         {
           "version": "1.4.18",
           "build": 83,
-          "date": "2026-12-06T13:32:58Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-06T13:37:43Z",
+          "size": 7754481,
+          "sha256": "a9d449614b6d63231b892d2e20e99d93dee2e4a60813271034efc20bb0d5b50c",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b83：仪表速度四角侧卡改单行布局——标签居左、数值居右、垂直居中（修复标签与数值换行观感），卡片同步压扁增高空间利用率；数值超宽自动缩字保留（对齐 web-b129）。其余继承 b82/b79。",
           "minOSVersion": "16.0"
