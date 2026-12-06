@@ -92,6 +92,14 @@ jobs:
           APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
           echo "APP=$APP"
           test -n "$APP"
+          # 防呆：确认 13 个固件确实进了 App bundle，否则 CI 失败，避免静默发布无固件包
+          # （b72 教训：XcodeGen target 级 resources 字段被忽略，包体只大 1KB 却无人察觉）
+          FW_COUNT=$(find "$APP/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
+          echo "embedded firmware files: $FW_COUNT"
+          if [ "$FW_COUNT" -ne 13 ]; then
+            echo "ERROR: expected 13 embedded firmware files in $APP/fw, got $FW_COUNT"
+            exit 1
+          fi
           mkdir -p build/ipa/Payload
           cp -R "$APP" build/ipa/Payload/
           cd build/ipa

@@ -24,9 +24,9 @@ targets:
         excludes:
           - Info.plist
           - fw
-    # 13 个固件（6.5MB）作为 folder reference 内嵌进 App bundle，运行时离线读取，
-    # 保留 fw/ 子目录结构 → Bundle.main.url(forResource:..., withExtension:"bin", subdirectory:"fw")
-    resources:
+      # 13 个固件（6.5MB）作为 folder reference 内嵌进 App bundle，运行时离线读取。
+      # 必须写在 sources 里（type: folder）—— target 级 resources 字段在 XcodeGen 2.49 会被忽略。
+      # 保留 fw/ 子目录结构 → Bundle.main.url(forResource:..., withExtension:"bin", subdirectory:"fw")
       - path: MzMixKit/fw
         type: folder
     settings:
