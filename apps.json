@@ -16,12 +16,12 @@
         {
           "version": "1.4.5",
           "build": 70,
-          "date": "2026-12-06T04:30:00Z",
-          "size": 0,
+          "date": "2026-12-06T04:36:10Z",
+          "size": 1059232,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "移除仪表下方重复 8 要素卡（v1.4.5）：仪表面板对所有主题、横竖屏都已完整显示车速/电量/电压/功率/续航/单程/极速/胎压，下方网格属完整重复且挤占仪表空间，移除后页面更简洁、仪表更大。此前 256 倍遥测修复(v1.4.3)、重复未连接与动态版本号(v1.4.4)继续生效。",
           "minOSVersion": "16.0",
-          "sha256": "PLACEHOLDER"
+          "sha256": "99b63f92e699a7314be2d7884c382e81bbaa1950d8208092c246b0a632d8683c"
         },
         {
           "version": "1.4.4",
