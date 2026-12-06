@@ -68,10 +68,10 @@ struct NBTelemetrySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
-                        nb.stopContinuous()
-                        dismiss()
-                    }
+                    // b74：刷新归会话所有，关闭面板只 dismiss，不停连续刷新。
+                    // 主界面仪表与本页面共用 NBSession.shared，关掉面板后仪表应继续更新。
+                    // 只有真正「断开」按钮才停刷新并断 GATT。
+                    Button("关闭") { dismiss() }
                 }
             }
         }

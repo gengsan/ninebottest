@@ -50,6 +50,9 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await updateChecker.check()
             if updateChecker.availableUpdate != nil { showUpdateResult = true }
+            // b74：冷启动自动恢复——有已存密钥时直连车机、登录并开启连续刷新，
+            // 对齐网页端 onAuth 自恢复，打开 App 仪表即有数据。
+            await vm.nb.autoReconnectIfPossible()
         }
     }
 
@@ -72,15 +75,30 @@ struct ContentView: View {
                 .font(.caption2.monospaced())
                 .foregroundStyle(textMuted)
             // b69：数据源胶囊在未连接时隐藏，避免与左侧 statusText 的「未连接」重复。
-            // 有数据源（模拟骑行 / BLE 实车）时才显示，颜色用绿色。
-            if vm.demo || vm.nb.authenticated {
-                Text(vm.demo ? "模拟骑行" : "BLE 实车")
+            // b74：BLE 实车胶囊兼作连续刷新开关——点击切换 start/stop，直观显示「刷新中/已停」，
+            // 让用户无需进入控制台即可控制仪表数据刷新（对齐网页端 nbBtnCont）。
+            if vm.demo {
+                Text("模拟骑行")
                     .font(.caption)
                     .foregroundStyle(Color(hex: 0x10b981))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(panelColor))
                     .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
+            } else if vm.nb.authenticated {
+                Button {
+                    if vm.nb.contOn { vm.nb.stopContinuous() } else { vm.nb.startContinuous() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: vm.nb.contOn ? "waveform.path.ecg" : "pause.circle")
+                        Text(vm.nb.contOn ? "刷新中" : "已停")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(vm.nb.contOn ? Color(hex: 0x10b981) : Color(hex: 0xf59e0b))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(panelColor))
+                    .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -142,7 +160,10 @@ struct ContentView: View {
 
     private var statusText: String {
         if vm.demo { return "模拟骑行" }
-        if vm.nb.authenticated { return "已认证 · 连续刷新中" }
+        if vm.nb.authenticated {
+            // b74：读真实 contOn，关闭控制台面板不再停刷新，文案必须反映实际状态
+            return vm.nb.contOn ? "已认证 · 连续刷新中" : "已认证 · 刷新已停"
+        }
         return vm.nb.statusText
     }
 }

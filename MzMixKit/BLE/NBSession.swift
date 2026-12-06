@@ -75,7 +75,9 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
             case .connecting: self.statusText = "连接中"
             case .discovering: self.statusText = "发现服务"
             case .ready: self.statusText = "GATT 就绪"
-            case .failed: self.statusText = "连接失败"
+            case .failed:
+                self.statusText = "连接失败"
+                self.connecting = false  // b74：失败时清连接中标志，避免 UI 卡在"连接中"
             case .disconnected:
                 if self.identity != nil { self.handleTransportDisconnected() }
                 else { self.statusText = "未连接" }
@@ -278,6 +280,45 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         statusText = "扫描中"
         transport.connect(name: nil)
         // GATT 就绪后由 onTransportReady 继续身份读取
+    }
+
+    /// b74：冷启动自动恢复——对齐网页端 session.onAuth 自恢复。
+    /// 仅在 App 启动（ContentView .task）调用一次：有已存密钥时，等蓝牙就绪 →
+    /// 直连记住的车机（失败则按 GATT 名扫描）→ 读身份 → 登录 → 开启连续刷新。
+    /// 让用户打开 App、车机通电后主界面仪表即有数据，无需先进控制台手动连一遍。
+    func autoReconnectIfPossible() async {
+        guard !authenticated, !connecting, NBKeyStore.load() != nil else { return }
+        // CBCentralManager 冷启动异步就绪，重连前必须等 poweredOn
+        for _ in 0..<40 {
+            if transport.isPoweredOn { break }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        guard transport.isPoweredOn else {
+            log("冷启动自动恢复：蓝牙未就绪，跳过")
+            return
+        }
+        guard let key = NBKeyStore.load() else { return }
+        connecting = true
+        statusText = "自动重连中"
+        log("冷启动自动恢复：检测到已存密钥，尝试连接车机")
+        if transport.lastDeviceIdentifier == nil || !transport.reconnectToRemembered() {
+            log("冷启动自动恢复：记住的设备不可用，按车机名扫描")
+            transport.connect(name: deviceName)
+        }
+        await tryIdentifyWhenReady()
+        guard transport.isReady, let id = identity, id.savedKey else {
+            connecting = false
+            log("冷启动自动恢复：未就绪或车机无已存密钥，跳过（可手动连接）")
+            return
+        }
+        do {
+            try await login(key16: key)
+            startContinuous()
+            log("冷启动自动恢复成功：已认证并开启连续刷新")
+        } catch {
+            log("冷启动自动恢复失败：\(error.localizedDescription)")
+            connecting = false
+        }
     }
 
     /// transport ready 后由 UI/委托触发身份读取（延迟等待特征就绪）

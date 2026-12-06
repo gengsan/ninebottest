@@ -81,6 +81,9 @@ final class CoreBluetoothTransport: NSObject {
         writeCharacteristic != nil && notifyCharacteristic != nil
     }
 
+    /// b74：冷启动自动恢复用——CBCentralManager 异步就绪，重连前必须等 poweredOn。
+    var isPoweredOn: Bool { central?.state == .poweredOn }
+
     /// 当前已连接车机的标识，供凭证自动发现用（GATT 名 = 14B SN）。
     var connectedDeviceName: String? { peripheral?.name }
     var connectedIdentifier: UUID? { peripheral?.identifier }
