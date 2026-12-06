@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// b65：网页版同款主仪表（NinebotDash v1.6.6 主题引擎 + 快捷切换条 + 8 要素卡 + 模拟骑行）。
+/// b65：网页版同款主仪表（NinebotDash v1.6.6 主题引擎 + 快捷切换条 + 模拟骑行）。
+/// b70：移除下方 8 要素卡（与仪表面板信息层完整重复），要素统一由主题画布呈现。
 /// 数据双源：NBSession.shared 实车遥测（连续刷新） / 模拟骑行种子引擎，与 web app.js 同口径。
 
 // MARK: - 仪表视图模型（聚合 NB 实车 / 模拟两路数据源）
@@ -17,7 +18,6 @@ final class NBDashVM: ObservableObject {
     @Published var demo = false
     @Published var dashImage: UIImage?
     @Published var canvasSize: CGSize = CGSize(width: 848, height: 480)
-    @Published var cards: [NBDashCard] = []
 
     // 聚合状态（对齐 web onTelemetry）
     private var maxSpeed: Double = 0
@@ -38,10 +38,6 @@ final class NBDashVM: ObservableObject {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
-
-    struct NBDashCard {
-        let label: String, value: String, color: Color
-    }
 
     init(nb: NBSession = .shared) {
         self.nb = nb
@@ -212,30 +208,6 @@ final class NBDashVM: ObservableObject {
         d.portrait = portrait
         let scale = UIScreen.main.scale
         dashImage = NBDashThemes.renderImage(size.width, size.height, themeId, d, scale: scale)
-        rebuildCards(d)
-    }
-
-    /// 8 要素卡（对齐 web b120 4 列网格：车速/电量/电压/功率/续航/单程/极速/胎压）
-    private func rebuildCards(_ d: NBDashData) {
-        let green = Color(hex: 0x10b981), amber = Color(hex: 0xf59e0b)
-        let red = Color(hex: 0xf87171), main = Color(hex: 0xf1f5f9)
-        let muted = Color(hex: 0x94a3b8)
-        let battery = d.battery
-        let bColor = battery == nil ? muted : battery! <= 20 ? red : battery! <= 50 ? amber : green
-        let pColor = (d.power ?? 0) < 0 ? green : amber
-        let speedSrc = d.speed != nil ? String(Int(d.speed!.rounded())) : "--"
-        let tire = (d.tireFront == nil && d.tireRear == nil) ? "--"
-            : String(format: "%.2f/%.2f", d.tireFront ?? 0, d.tireRear ?? 0)
-        cards = [
-            NBDashCard(label: "车速", value: speedSrc + " km/h", color: Color(hex: 0x0ea5e9)),
-            NBDashCard(label: "电量", value: battery.map { String(format: "%.0f%%", $0) } ?? "--", color: bColor),
-            NBDashCard(label: "电压", value: d.voltage.map { String(format: "%.1f V", $0) } ?? "--", color: main),
-            NBDashCard(label: "功率", value: d.power.map { "\(Int($0.rounded())) W" } ?? "--", color: pColor),
-            NBDashCard(label: "续航", value: d.range.map { String(format: "%.1f km", $0) } ?? "--", color: green),
-            NBDashCard(label: "单程", value: d.trip.map { String(format: "%.2f km", $0) } ?? "--", color: main),
-            NBDashCard(label: "极速", value: d.maxSpeed.map { "\(Int($0.rounded())) km/h" } ?? "--", color: amber),
-            NBDashCard(label: "胎压", value: tire + " bar", color: main),
-        ]
     }
 
     deinit {
@@ -333,33 +305,13 @@ struct NBThemeQuickBar: View {
 
 struct NBDashSection: View {
     @ObservedObject var vm = NBDashVM.shared
-    let textMuted = Color(hex: 0x94a3b8)
-    let panelColor = Color(hex: 0x111827)
-    let panelBorder = Color(hex: 0x94a3b8).opacity(0.2)
-
-    private let columns = [GridItem(.adaptive(minimum: 150), spacing: 8)]
 
     var body: some View {
         VStack(spacing: 10) {
             NBDashCanvas(vm: vm)
             NBThemeQuickBar(vm: vm)
-            LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(Array(vm.cards.enumerated()), id: \.offset) { _, card in
-                    VStack(spacing: 3) {
-                        Text(card.label).font(.caption2).foregroundStyle(textMuted)
-                        Text(card.value)
-                            .font(.system(.subheadline, design: .monospaced))
-                            .fontWeight(.semibold)
-                            .foregroundStyle(card.color)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(panelColor))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(panelBorder, lineWidth: 1))
-                }
-            }
+            // b70：移除下方 8 要素卡——仪表面板对所有主题、横竖屏都已完整覆盖
+            // 车速/电量/电压/功率/续航/单程/极速/胎压，下方网格属完整重复且挤占仪表空间。
         }
     }
 }
