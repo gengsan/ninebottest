@@ -16,12 +16,12 @@
         {
           "version": "1.4.4",
           "build": 69,
-          "date": "2026-12-06T04:20:00Z",
-          "size": 0,
+          "date": "2026-12-06T04:22:41Z",
+          "size": 1067945,
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "修复顶部重复「未连接」（v1.4.4）：状态条右侧数据源胶囊在未连接时隐藏，只保留左侧连接状态；版本号改为动态读取 Bundle（v1.4.4·b69），不再写死旧版本号。仪表遥测 256 倍修复（v1.4.3）继续生效。",
           "minOSVersion": "16.0",
-          "sha256": "PLACEHOLDER"
+          "sha256": "257140fbedf31a20295993eb998c88b20c212deb4d8d9dd5a14838422a77855f"
         },
         {
           "version": "1.4.3",
