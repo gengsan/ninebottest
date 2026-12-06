@@ -16,9 +16,9 @@
         {
           "version": "1.4.19",
           "build": 84,
-          "date": "2026-12-06T13:55:36Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-06T14:04:23Z",
+          "size": 7771851,
+          "sha256": "3157815d4c95b2805f13a6e756db1b3f6895e95d1cbe5a10874fc55a2fc41ac0",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b84：多车机配对密钥库——每台车一条密钥（SN/GATT 名/密钥/时间），连接后按蓝牙信号自动匹配（身份 SN 优先、广播 GATT 名兜底）并自动登录，多台车密钥共存互不覆盖；旧单密钥 Keychain/UserDefaults 自动迁移；面板新增密钥库列表（查看/删除），扫描列表命中设备显示「已存密钥」；对齐 web-b130。",
           "minOSVersion": "16.0"
