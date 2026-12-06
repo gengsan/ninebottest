@@ -403,15 +403,22 @@ enum NBDashThemes {
         // 原两张卡垂直居中于主视觉（chipTop=visH*0.5-chipH-4），上下角落大片空置。
         // b82 改为「贴顶+贴底」分布——左上电量/左下电压、右上功率/右下续航，
         // 覆盖主视觉区上下角落；速度仍居中保持主地位。对齐 web-b128。
-        let chipW: CGFloat = compact ? 92 : 100, chipH: CGFloat = compact ? 40 : 46
+        // b83：卡片改单行布局——标签左、数值右、垂直居中（b82 的「标签上行/数值下行」
+        // 被用户反馈为换行）。卡片同步压扁：chipH 40/46→34/38、chipW 92/100→96/104。
+        let chipW: CGFloat = compact ? 96 : 104, chipH: CGFloat = compact ? 34 : 38
         let chipTag: CGFloat = compact ? 11 : 12, chipVal: CGFloat = compact ? 16 : 18
         let chipTopY = ruleY + 12                  // 上角落：紧贴顶部状态栏分隔线
         let chipBottomY = visH - chipH - 10        // 下角落：贴主视觉区底（gy 之上）
         func sideChip(_ x: CGFloat, _ y: CGFloat, _ tag: String, _ val: String, _ col: UIColor) {
             nbFillRound(ctx, x, y, chipW, chipH, 9, cardBg)
             nbStrokeRound(ctx, x, y, chipW, chipH, 9, borderColor, 1)
-            nbTxt(ctx, tag, x + 10, y + 15, "600 \(Int(chipTag))px sans-serif", muted, "left")
-            nbFitTxt(ctx, val, x + chipW - 10, y + chipH - 9, chipW - 30, 700, chipVal, mono: true, col, "right")
+            let midY = y + chipH / 2
+            let tagFont = nbFont("600 \(Int(chipTag))px sans-serif")
+            let tagW = (tag as NSString).size(withAttributes: [.font: tagFont]).width
+            nbTxt(ctx, tag, x + 10, midY + chipTag * 0.35, "600 \(Int(chipTag))px sans-serif", muted, "left")
+            // 数值可用宽 = 卡宽 - 左右内边距 - 标签宽 - 间隙；超宽自动缩字（电压 70.7 V 等）
+            nbFitTxt(ctx, val, x + chipW - 10, midY + chipVal * 0.35, chipW - 20 - tagW - 6,
+                     700, chipVal, mono: true, col, "right")
         }
         let socColSide = d.battery == nil ? muted
             : (d.battery! <= 20 ? nbColor("#ef4444") : d.battery! <= 50 ? nbColor("#fbbf24") : green)
