@@ -30,9 +30,12 @@ func nbColor(_ s: String, _ a: CGFloat = 1) -> UIColor {
 }
 
 func nbMix(_ a: String, _ b: String, _ t: CGFloat) -> String {
-    let x = nbRGBOf(a), y = nbRGBOf(b)
+    let x = nbRGBOf(a), y = nbRGBOf(b)   // nbRGBOf 返回 0~1 归一化值
+    // b77 修复：hx 收的是 0~1，必须乘回 255 再转 hex。
+    // 旧版直接 Int(n.rounded()) 把 0~1 当 0~255，导致所有经 nbMix 的颜色变近黑 #010101，
+    // hyper 主题速度数字因此黑底黑字。网页版 rgbOf 返回 0~255 故无此问题。
     func hx(_ n: CGFloat) -> String {
-        let v = max(0, min(255, Int(n.rounded())))
+        let v = max(0, min(255, Int((n * 255).rounded())))
         return String(format: "%02x", v)
     }
     return "#" + hx(x.0 + (y.0 - x.0) * t) + hx(x.1 + (y.1 - x.1) * t) + hx(x.2 + (y.2 - x.2) * t)
