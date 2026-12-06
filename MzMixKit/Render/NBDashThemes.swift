@@ -423,7 +423,7 @@ enum NBDashThemes {
         let a0 = Double.pi * 0.75, span = Double.pi * 1.5
         nbArcSeg(ctx, cx, cy, r, a0, span, 56, frac, 14) { i, f, on in
             if !on { return nbColor("rgba(255,255,255,0.06)") }
-            return nbColor(i / 56 < 0.7 ? nbMix(c, c2, f / 0.7) : nbMix(c2, c3, (f - 0.7) / 0.3))
+            return nbColor(Double(i) / 56 < 0.7 ? nbMix(c, c2, f / 0.7) : nbMix(c2, c3, (f - 0.7) / 0.3))
         }
         if inner {
             nbArcSeg(ctx, cx, cy, r - 26, a0, span, 24, min(1, abs(d.power ?? 0) / 2500), 5) { _, _, on in
@@ -444,7 +444,7 @@ enum NBDashThemes {
         let t = d.t
         switch id {
         case "cyber":
-            drawRing(ctx, W, H, d, byId("cyber")!.palette, bg: "#080512", mode: true, inner: true)
+            drawRing(ctx, W, H, d, byId("cyber")!.palette, bg: "#080512", inner: true, mode: true)
 
         case "hyper":
             let c = "#00ecff", c2 = "#8a5cff", c3 = "#ff2eb0"
@@ -456,7 +456,7 @@ enum NBDashThemes {
             ])
             ctx.saveGState(); ctx.setLineCap(.round)
             for wi in 0..<56 {
-                let th = Double((wi * 137).remainder(dividingBy: 360)) * .pi / 180
+                let th = (Double(wi) * 137.0).truncatingRemainder(dividingBy: 360) * .pi / 180
                 let lane = 0.55 + 0.45 * Double((wi * 37) % 97) / 97
                 let rr = Double(r) * 1.12 + Double((wi * 53) % 260)
                 let drift = (t * (24 + 90 * frac) * lane + Double(wi * 17)).remainder(dividingBy: 260)
@@ -578,7 +578,7 @@ enum NBDashThemes {
             ctx.setLineWidth(14); ctx.setLineCap(.round)
             for i in 0..<n {
                 let on = Double(i) < (frac * Double(n)).rounded(.up)
-                ctx.setStrokeColor(on ? (Double(i) / Double(n) > 0.8 ? nbColor("#f43f5e") : nbColor("#fb923c"))
+                ctx.setStrokeColor(on ? (Double(i) / Double(n) > 0.8 ? nbColor("#f43f5e") : nbColor("#fb923c")).cgColor
                                     : nbColor("rgba(255,255,255,0.05)").cgColor)
                 let x = 40 + CGFloat(i) * (W - 80) / CGFloat(n)
                 let y = H - 90 - CGFloat(sin(Double(i) / Double(n) * .pi)) * 34
