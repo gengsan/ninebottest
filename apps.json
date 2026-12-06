@@ -14,6 +14,16 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
+          "version": "1.4.15",
+          "build": 80,
+          "date": "2026-12-06T12:40:00Z",
+          "size": 0,
+          "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
+          "localizedDescription": "恢复模拟骑行按钮（b79 误删——用户只要求去掉顶部文字提示，底部按钮保留）。顶部不再显示「模拟骑行」文字提示；手动更新按钮维持移除（更新走启动自动检查）。其余继承 b79：总里程替代纵向G、主题缩略图墙、8 要素卡单行 + 仪表增高、速度两侧要素卡、后台省电。",
+          "minOSVersion": "16.0",
+          "sha256": "placeholder"
+        },
+        {
           "version": "1.4.14",
           "build": 79,
           "date": "2026-12-06T12:25:15Z",

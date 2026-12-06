@@ -111,16 +111,28 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 操作行（b79：模拟骑行与手动更新按钮已移除——实车主用，更新走启动时自动检查弹窗）
+    // MARK: 操作行（b80：模拟骑行按钮恢复——b79 误删，用户只要求去掉顶部文字提示；
+    // 手动更新按钮维持移除，更新走启动时自动检查弹窗）
 
     private var actionRow: some View {
-        Button {
-            showNBConsole = true
-        } label: {
-            Label("连接车辆", systemImage: "antenna.radiowaves.left.and.right")
-                .frame(maxWidth: .infinity)
+        HStack(spacing: 10) {
+            Button {
+                vm.toggleDemo()
+            } label: {
+                Label(vm.demo ? "停止模拟" : "模拟骑行",
+                      systemImage: vm.demo ? "stop.circle.fill" : "play.circle.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PanelButtonStyle())
+
+            Button {
+                showNBConsole = true
+            } label: {
+                Label("连接车辆", systemImage: "antenna.radiowaves.left.and.right")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(AccentButtonStyle(accent: accentColor))
         }
-        .buttonStyle(AccentButtonStyle(accent: accentColor))
     }
 
     private var hint: some View {
