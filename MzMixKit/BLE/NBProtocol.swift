@@ -105,7 +105,7 @@ enum NBProtocol {
         let n = min(spec.length, data.count)
         guard n >= 2 else { return nil }
         var raw = 0
-        for j in 0..<n { raw += Int(data[j]) * (256 << (8 * j)) }
+        for j in 0..<n { raw += Int(data[j]) * (1 << (8 * j)) }
         var value = Double(raw) * spec.scale
         if spec.signed && raw >= (1 << (8 * n - 1)) {
             value = (Double(raw) - pow(2.0, Double(8 * n))) * spec.scale
