@@ -92,14 +92,7 @@ struct ContentView: View {
             // b69：数据源胶囊在未连接时隐藏，避免与左侧 statusText 的「未连接」重复。
             // b74：BLE 实车胶囊兼作连续刷新开关——点击切换 start/stop，直观显示「刷新中/已停」，
             // 让用户无需进入控制台即可控制仪表数据刷新（对齐网页端 nbBtnCont）。
-            if vm.demo {
-                Text("模拟骑行")
-                    .font(.caption)
-                    .foregroundStyle(Color(hex: 0x10b981))
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(panelColor))
-                    .overlay(Capsule().stroke(panelBorder, lineWidth: 1))
-            } else if vm.nb.authenticated {
+            if vm.nb.authenticated {
                 Button {
                     if vm.nb.contOn { vm.nb.stopContinuous() } else { vm.nb.startContinuous() }
                 } label: {
@@ -118,43 +111,16 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 操作行（对齐 web 控制台：连接车辆右侧 + 模拟骑行 + 更新）
+    // MARK: 操作行（b79：模拟骑行与手动更新按钮已移除——实车主用，更新走启动时自动检查弹窗）
 
     private var actionRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                vm.toggleDemo()
-            } label: {
-                Label(vm.demo ? "停止模拟" : "模拟骑行",
-                      systemImage: vm.demo ? "stop.circle.fill" : "play.circle.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PanelButtonStyle())
-
-            Button {
-                showNBConsole = true
-            } label: {
-                Label("连接车辆", systemImage: "antenna.radiowaves.left.and.right")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(AccentButtonStyle(accent: accentColor))
-
-            Button {
-                Task {
-                    await updateChecker.check()
-                    showUpdateResult = true
-                }
-            } label: {
-                if updateChecker.isChecking {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Label("更新", systemImage: "arrow.triangle.2.circlepath")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .buttonStyle(PanelButtonStyle())
-            .disabled(updateChecker.isChecking)
+        Button {
+            showNBConsole = true
+        } label: {
+            Label("连接车辆", systemImage: "antenna.radiowaves.left.and.right")
+                .frame(maxWidth: .infinity)
         }
+        .buttonStyle(AccentButtonStyle(accent: accentColor))
     }
 
     private var hint: some View {
@@ -167,14 +133,12 @@ struct ContentView: View {
     // MARK: 状态映射
 
     private var statusColor: Color {
-        if vm.demo { return Color(hex: 0xf59e0b) }
         if vm.nb.authenticated { return Color(hex: 0x10b981) }
         if vm.nb.connecting { return Color(hex: 0xf59e0b) }
         return textMuted
     }
 
     private var statusText: String {
-        if vm.demo { return "模拟骑行" }
         if vm.nb.authenticated {
             // b74：读真实 contOn，关闭控制台面板不再停刷新，文案必须反映实际状态
             return vm.nb.contOn ? "已认证 · 连续刷新中" : "已认证 · 刷新已停"

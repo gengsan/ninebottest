@@ -316,7 +316,7 @@ enum NBDashThemes {
             ("功率", nbNum(d.power) + " W", neg ? green : fg),
             ("峰值", nbNum(d.peakPower) + " W", accentTxt),
             ("回收", nbNum(d.peakRegen) + " W", green),
-            ("纵向G", nbFmtG(d.longitudinalG), fg),
+            ("总里程", nbNum(d.odometer, 1) + " km", fg),
             ("电压", nbNum(d.voltage, 1) + " V", muted),
         ]
         infoRows(ctx, 14, topY, cardW, rowH, leftRows, muted)
@@ -366,13 +366,33 @@ enum NBDashThemes {
         ctx.setStrokeColor(borderColor.cgColor); ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: pad, y: ruleY)); ctx.addLine(to: CGPoint(x: W - pad, y: ruleY)); ctx.strokePath()
 
-        // 2 列 × 4 行大格子（8 个核心要素），高度按 H 比例分配
-        let visH = H * (compact ? 0.45 : 0.47)
+        // b79：格子改单行（名称+数值同行），格子更矮 → 主视觉 visH 比例 0.45/0.47 → 0.59/0.578。
+        // visH 必须与 render() 完全一致，否则主题裁剪区与格子区错位。
+        let visH = H * (compact ? 0.59 : 0.578)
         let gy = visH + (compact ? 10 : 14)
         let footerH: CGFloat = compact ? 92 : 120
         let footerTop = H - footerH
         let cellH = (footerTop - gy - gap * 3) / 4
         let cellW = (W - pad * 2 - gap) / 2
+        let fValCell: CGFloat = compact ? 26 : 30
+
+        // 速度两侧要素卡（b79 新增，对齐 web-b125：速度数字大小不变，左右各一列 2 张迷你卡）
+        let chipW: CGFloat = compact ? 92 : 100, chipH: CGFloat = compact ? 40 : 46
+        let chipTag: CGFloat = compact ? 11 : 12, chipVal: CGFloat = compact ? 16 : 18
+        let chipTop = visH * 0.5 - chipH - 4
+        func sideChip(_ x: CGFloat, _ y: CGFloat, _ tag: String, _ val: String, _ col: UIColor) {
+            nbFillRound(ctx, x, y, chipW, chipH, 9, cardBg)
+            nbStrokeRound(ctx, x, y, chipW, chipH, 9, borderColor, 1)
+            nbTxt(ctx, tag, x + 10, y + 15, "600 \(Int(chipTag))px sans-serif", muted, "left")
+            nbTxt(ctx, val, x + chipW - 10, y + chipH - 9, "700 \(Int(chipVal))px ui-monospace", col, "right")
+        }
+        let socColSide = d.battery == nil ? muted
+            : (d.battery! <= 20 ? nbColor("#ef4444") : d.battery! <= 50 ? nbColor("#fbbf24") : green)
+        sideChip(pad, chipTop, "电量", nbNum(d.battery) + "%", socColSide)
+        sideChip(pad, chipTop + chipH + 8, "电压", nbNum(d.voltage, 1) + " V", muted)
+        sideChip(W - pad - chipW, chipTop, "功率", nbNum(d.power) + " W", neg ? green : accentTxt)
+        sideChip(W - pad - chipW, chipTop + chipH + 8, "续航", nbNum(d.range) + " km", green)
+
         let cells: [(String, String, UIColor)] = [
             ("里程", nbNum(d.trip, 2) + " km", fg),
             ("续航", nbNum(d.range) + " km", green),
@@ -381,17 +401,17 @@ enum NBDashThemes {
             ("功率", nbNum(d.power) + " W", neg ? green : fg),
             ("峰值", nbNum(d.peakPower) + " W", accentTxt),
             ("回收", nbNum(d.peakRegen) + " W", green),
-            ("纵向G", nbFmtG(d.longitudinalG), fg),
+            ("总里程", nbNum(d.odometer, 1) + " km", fg),
         ]
         for (i, cell) in cells.enumerated() {
             let col = i % 2, row = i / 2
             let x = pad + CGFloat(col) * (cellW + gap)
             let y = gy + CGFloat(row) * (cellH + gap)
-            nbFillRound(ctx, x, y, cellW, cellH, 14, cardBg)
-            nbStrokeRound(ctx, x, y, cellW, cellH, 14, borderColor, 1)
-            let tagY = y + (compact ? 22 : 26), valY = y + cellH - (compact ? 11 : 16)
-            nbTxt(ctx, cell.0, x + 14, tagY, "700 \(Int(fTag))px sans-serif", muted, "left")
-            nbTxt(ctx, cell.1, x + cellW - 14, valY, "800 \(Int(fVal))px ui-monospace", cell.2, "right")
+            nbFillRound(ctx, x, y, cellW, cellH, 12, cardBg)
+            nbStrokeRound(ctx, x, y, cellW, cellH, 12, borderColor, 1)
+            let midY = y + cellH / 2
+            nbTxt(ctx, cell.0, x + 14, midY + fTag * 0.35, "700 \(Int(fTag))px sans-serif", muted, "left")
+            nbTxt(ctx, cell.1, x + cellW - 14, midY + fValCell * 0.35, "800 \(Int(fValCell))px ui-monospace", cell.2, "right")
         }
 
         // 底部信息区：SOC + 电量条 + 时长/电压 + 胎压/胎温
@@ -835,7 +855,9 @@ enum NBDashThemes {
         // 与网页 canvas 一致；此处不得再翻转，否则整幅仪表上下颠倒（b65 引入的镜像 bug）。
         if portrait {
             // 竖屏：每帧整幅铺底色（防上一帧残影，对齐 web b119），主视觉 clip 上半区
-            let visH = H * (H <= 800 ? 0.45 : 0.47)
+            // b79：visH 比例上调（0.45/0.47 → 0.59/0.578）——竖屏格子单行化省出的高度给了主视觉。
+            // 必须与 drawInfoLayerPortrait 的 visH 完全一致。
+            let visH = H * (H <= 800 ? 0.59 : 0.578)
             nbFill(ctx, th.light ? nbColor("#f2f4f7") : nbColor("#05070d"), CGRect(x: 0, y: 0, width: W, height: H))
             ctx.saveGState()
             ctx.clip(to: CGRect(x: 0, y: 0, width: W, height: visH))

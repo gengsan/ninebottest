@@ -18,6 +18,8 @@ final class NBDashVM: ObservableObject {
     @Published var demo = false
     @Published var dashImage: UIImage?
     @Published var canvasSize: CGSize = CGSize(width: 848, height: 480)
+    @Published var thumbs: [String: UIImage] = [:]
+    private var thumbsBuilt = false
 
     // 聚合状态（对齐 web onTelemetry）
     private var maxSpeed: Double = 0
@@ -64,6 +66,23 @@ final class NBDashVM: ObservableObject {
 
     func applyDay() { applyTheme(dayTheme) }
     func applyNight() { applyTheme(nightTheme) }
+
+    // MARK: 主题缩略图（b79，对齐 web-b125：静态样例数据每主题渲染一次，点图即切换）
+
+    func buildThumbs() {
+        guard !thumbsBuilt else { return }
+        thumbsBuilt = true
+        var d = NBDashData()
+        d.speed = 32; d.maxSpeed = 45; d.battery = 68; d.voltage = 70.7; d.power = 620
+        d.range = 32; d.trip = 12.3; d.odometer = 1286.4; d.avgSpeed = 19.5
+        d.peakPower = 980; d.peakRegen = -240; d.longitudinalG = 0.12
+        d.speedHistory = [8, 14, 22, 30, 26, 34, 32, 28, 36, 40, 32, 24, 18, 26, 32]
+        d.tireFront = 2.4; d.tireRear = 2.35; d.tireTempF = 31; d.tireTempR = 33
+        d.durationSec = 1420; d.connected = true; d.clockSec = "12:00:00"; d.t = 0
+        for t in NBDashThemes.THEMES {
+            thumbs[t.id] = NBDashThemes.renderImage(232, 132, t.id, d, scale: 1)
+        }
+    }
 
     // MARK: 模拟骑行（对齐 web seedDemoTelemetry + toggleDemo，b119 全舍入口径）
 
@@ -266,25 +285,7 @@ struct NBThemeQuickBar: View {
                         chip(t.name, active: id == vm.themeId) { vm.applyTheme(id) }
                     }
                 }
-                Menu {
-                    ForEach(Array(NBDashThemes.THEMES.filter { $0.tier == "official" }), id: \.id) { t in
-                        Button(t.name) { vm.applyTheme(t.id) }
-                    }
-                    Divider()
-                    ForEach(Array(NBDashThemes.THEMES.filter { $0.tier == "community" }), id: \.id) { t in
-                        Button(t.name) { vm.applyTheme(t.id) }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("全部 20 套")
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color(hex: 0xf1f5f9))
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Capsule().fill(Color(hex: 0x111827)))
-                    .overlay(Capsule().stroke(Color(hex: 0x94a3b8).opacity(0.2), lineWidth: 1))
-                }
+                // b79：缩略图墙已列出全部主题，原主题下拉菜单不再需要
             }
             .padding(.horizontal, 2)
         }
@@ -313,6 +314,45 @@ struct NBThemeQuickBar: View {
     }
 }
 
+// MARK: - 主题缩略图墙（b79，对齐 web-b125：全部主题横向滚动，点图即切换）
+
+struct NBThemeThumbStrip: View {
+    @ObservedObject var vm: NBDashVM
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(NBDashThemes.THEMES, id: \.id) { t in
+                    Button { vm.applyTheme(t.id) } label: {
+                        VStack(spacing: 4) {
+                            Group {
+                                if let img = vm.thumbs[t.id] {
+                                    Image(uiImage: img).resizable().aspectRatio(contentMode: .fit)
+                                } else {
+                                    Rectangle().fill(Color(hex: 0x05070d))
+                                        .aspectRatio(232 / 132, contentMode: .fit)
+                                }
+                            }
+                            .frame(width: 116, height: 66)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6)
+                                .stroke(t.id == vm.themeId ? Color(hex: 0x0ea5e9)
+                                        : Color(hex: 0x94a3b8).opacity(0.2), lineWidth: t.id == vm.themeId ? 1.5 : 1))
+                            Text(t.name)
+                                .font(.caption2)
+                                .lineLimit(1)
+                                .foregroundStyle(t.id == vm.themeId ? Color(hex: 0x0ea5e9) : Color(hex: 0x94a3b8))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .onAppear { vm.buildThumbs() }
+    }
+}
+
 // MARK: - 主仪表区（画布 + 切换条 + 要素卡，网页版仪表区块的 iOS 对应物）
 
 struct NBDashSection: View {
@@ -322,6 +362,7 @@ struct NBDashSection: View {
         VStack(spacing: 10) {
             NBDashCanvas(vm: vm)
             NBThemeQuickBar(vm: vm)
+            NBThemeThumbStrip(vm: vm)
             // b70：移除下方 8 要素卡——仪表面板对所有主题、横竖屏都已完整覆盖
             // 车速/电量/电压/功率/续航/单程/极速/胎压，下方网格属完整重复且挤占仪表空间。
         }
