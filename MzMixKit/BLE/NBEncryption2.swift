@@ -59,6 +59,20 @@ func nbHex(_ bytes: [UInt8]) -> String {
     bytes.map { String(format: "%02X", $0) }.joined()
 }
 
+/// hex 字符串 → 字节（奇数长度/非法字符返回 nil）。b84 密钥库使用。
+func nbHexDecode(_ hex: String) -> [UInt8]? {
+    let u = hex.uppercased()
+    guard u.count % 2 == 0, !u.isEmpty else { return nil }
+    var out = [UInt8](); out.reserveCapacity(u.count / 2)
+    var i = u.startIndex
+    while i < u.endIndex {
+        let n = u.index(after: i)
+        guard let b = UInt8(u[i...u.index(before: n)], radix: 16) else { return nil }
+        out.append(b); i = n
+    }
+    return out
+}
+
 /// Encryption2 会话密码学（对齐 nbprotocol.js Encryption2.prototype.*）
 final class NBEncryption2 {
     let first16: [UInt8]

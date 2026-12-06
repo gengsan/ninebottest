@@ -231,7 +231,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         counter = 2
         highestReceived = -1
         try await authenticate()
-        NBKeyStore.save(key16) // v1.3.1：登录成功密钥入 Keychain，下次免输入
+        NBKeyStore.upsert(sn: id.serial, deviceName: deviceName, keyHex: nbHex(key16)) // b84：入库密钥库（绑定该车 SN）
     }
 
     /// 临时配对（需车机按键确认）：3×5D 广播 → 5C secret → 等 5C 确认 → 重认证
@@ -260,7 +260,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         try enc.establish(password16: key16, auth16: id.authParam)
         try await authenticate()
         self.key16 = key16
-        NBKeyStore.save(key16) // v1.3.1：配对成功密钥入 Keychain
+        NBKeyStore.upsert(sn: id.serial, deviceName: deviceName, keyHex: nbHex(key16)) // b84：入库密钥库（绑定该车 SN）
         return key16
     }
 
@@ -284,11 +284,12 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     }
 
     /// b74：冷启动自动恢复——对齐网页端 session.onAuth 自恢复。
-    /// 仅在 App 启动（ContentView .task）调用一次：有已存密钥时，等蓝牙就绪 →
-    /// 直连记住的车机（失败则按 GATT 名扫描）→ 读身份 → 登录 → 开启连续刷新。
+    /// 仅在 App 启动（ContentView .task）调用一次：密钥库非空时，等蓝牙就绪 →
+    /// 直连记住的车机（失败则按 GATT 名扫描）→ 读身份 → 按 SN/GATT 名匹配密钥 → 登录 → 开启连续刷新。
     /// 让用户打开 App、车机通电后主界面仪表即有数据，无需先进控制台手动连一遍。
+    /// b84：密钥库改多车机——连接后按身份 SN（优先）/GATT 名匹配这台车的密钥，多台车共存互不干扰。
     func autoReconnectIfPossible() async {
-        guard !authenticated, !connecting, NBKeyStore.load() != nil else { return }
+        guard !authenticated, !connecting, !NBKeyStore.entries().isEmpty else { return }
         // CBCentralManager 冷启动异步就绪，重连前必须等 poweredOn
         for _ in 0..<40 {
             if transport.isPoweredOn { break }
@@ -298,10 +299,9 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
             log("冷启动自动恢复：蓝牙未就绪，跳过")
             return
         }
-        guard let key = NBKeyStore.load() else { return }
         connecting = true
         statusText = "自动重连中"
-        log("冷启动自动恢复：检测到已存密钥，尝试连接车机")
+        log("冷启动自动恢复：检测到密钥库有 \(NBKeyStore.entries().count) 台车机密钥，尝试连接车机")
         if transport.lastDeviceIdentifier == nil || !transport.reconnectToRemembered() {
             log("冷启动自动恢复：记住的设备不可用，按车机名扫描")
             transport.connect(name: deviceName)
@@ -312,10 +312,18 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
             log("冷启动自动恢复：未就绪或车机无已存密钥，跳过（可手动连接）")
             return
         }
+        // b84：按蓝牙信号匹配这台车的密钥（SN 优先、GATT 名兜底）；都未命中回退最近使用的一条
+        let entry = NBKeyStore.find(sn: id.serial, deviceName: deviceName)
+        let keyHex = entry?.keyHex ?? NBKeyStore.loadHex(matching: nil, name: nil)
+        guard let key = keyHex.flatMap(nbHexDecode), key.count == 16 else {
+            connecting = false
+            log("冷启动自动恢复：密钥库无 \(id.serial) 的可用密钥")
+            return
+        }
         do {
             try await login(key16: key)
             startContinuous()
-            log("冷启动自动恢复成功：已认证并开启连续刷新")
+            log("冷启动自动恢复成功：密钥库匹配 \(entry != nil ? "SN \(id.serial)" : "最近使用密钥")，已认证并开启连续刷新")
         } catch {
             log("冷启动自动恢复失败：\(error.localizedDescription)")
             connecting = false

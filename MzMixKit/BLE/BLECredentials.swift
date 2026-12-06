@@ -113,14 +113,34 @@ enum KeychainCredentialStore {    private static let service = "com.gs.mzmixkit.
     }
 }
 
-/// NB Encryption2 配对密钥（16B password16）独立 Keychain 存储（v1.3.1）。
-/// 与老协议凭证（account=vehicle）分账户存放，互不影响。
-/// 来源三路：① IPA 临时配对成功；② 网页版配对密钥导入（32 位 hex，免按键登录）；③ 历史 UserDefaults 迁移。
+/// NB Encryption2 配对密钥（16B password16）Keychain 存储。
+/// b84 多车机密钥库：单账户（nbkeys_v1）存 JSON 数组，每条 = 一台车机的配对密钥
+/// （SN / 蓝牙广播 GATT 名 / 密钥 hex / 时间）。连接后按蓝牙信号自动匹配：
+/// 身份 SN 优先、广播 GATT 名兜底，命中即自动登录——多台车密钥共存互不覆盖。
+/// 来源四路：① IPA 临时配对成功；② 网页版配对密钥导入；③ 旧单密钥账户（nbkey16）迁移；④ 历史 UserDefaults 迁移。
+struct NBKeyEntry: Codable, Equatable {
+    /// 车辆序列号（身份读取后回填；迁移/手动导入时可为空）
+    var sn: String
+    /// 蓝牙广播 GATT 名，例：0WDAB2416J4314
+    var deviceName: String
+    /// 32 位大写 hex
+    var keyHex: String
+    /// 入库时间（epoch ms）
+    var addedAt: Double
+    /// 最近一次成功使用时间（epoch ms）
+    var lastUsedAt: Double?
+}
+
 enum NBKeyStore {
     private static let service = "com.gs.mzmixkit.ble"
-    private static let account = "nbkey16"
+    private static let legacyAccount = "nbkey16"   // v1.3.1 单密钥账户（只读迁移源）
+    private static let account = "nbkeys_v1"       // b84 多密钥库账户
 
-    static func load() -> [UInt8]? {
+    // MARK: 密钥库主体
+
+    static func entries() -> [NBKeyEntry] {
+        migrateLegacy()
+        var item: CFTypeRef?
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -128,28 +148,149 @@ enum NBKeyStore {
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
-        var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, data.count == 16 else { return nil }
-        return [UInt8](data)
+              let data = item as? Data,
+              let list = try? JSONDecoder().decode([NBKeyEntry].self, from: data) else { return [] }
+        return list
     }
 
-    static func loadHex() -> String? { load().map { nbHex($0) } }
-
-    static func save(_ key16: [UInt8]) {
-        guard key16.count == 16 else { return }
-        delete()
+    static func save(_ list: [NBKeyEntry]) {
+        deleteVault()
+        guard let data = try? JSONEncoder().encode(list) else { return }
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecValueData as String: Data(key16),
+            kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
         SecItemAdd(q as CFDictionary, nil)
     }
 
-    static func delete() {
+    /// 配对/登录/导入成功后入库：按密钥或 SN（无 SN 时按 GATT 名）去重，回填 SN 与最近使用时间。
+    @discardableResult
+    static func upsert(sn: String, deviceName: String, keyHex: String) -> Bool {
+        let k = keyHex.uppercased()
+        guard k.count == 32, (k.unicodeScalars.allSatisfy { $0.isHexDigit }) else { return false }
+        var list = entries()
+        let now = Date().timeIntervalSince1970 * 1000
+        let idx = list.firstIndex {
+            $0.keyHex == k
+                || (!sn.isEmpty && $0.sn == sn)
+                || (sn.isEmpty && !deviceName.isEmpty && $0.deviceName == deviceName)
+        }
+        if let i = idx {
+            list[i].keyHex = k
+            if !sn.isEmpty { list[i].sn = sn }
+            if !deviceName.isEmpty { list[i].deviceName = deviceName }
+            list[i].lastUsedAt = now
+        } else {
+            list.insert(NBKeyEntry(sn: sn, deviceName: deviceName, keyHex: k,
+                                   addedAt: now, lastUsedAt: now), at: 0)
+        }
+        save(list)
+        return true
+    }
+
+    /// 按蓝牙信号匹配：身份 SN 精确命中优先，其次 GATT 名；都未命中返回 nil。
+    static func find(sn: String, deviceName: String) -> NBKeyEntry? {
+        let list = entries()
+        if !sn.isEmpty, let a = list.first(where: { $0.sn == sn }) { return a }
+        if !deviceName.isEmpty, let b = list.first(where: { $0.deviceName == deviceName }) { return b }
+        return nil
+    }
+
+    static func remove(keyHex: String) {
+        save(entries().filter { $0.keyHex != keyHex.uppercased() })
+    }
+
+    static func removeAll() {
+        deleteVault()
+        let legacyQ: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: legacyAccount,
+        ]
+        SecItemDelete(legacyQ as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: "mzmix.nb.key16")
+    }
+
+    // MARK: 兼容旧单密钥语义（load/loadHex/save 保留，供未逐点改造的调用方）
+
+    /// 匹配优先：SN/GATT 名命中 → 唯一条目 → 最近使用的一条。
+    static func loadHex(matching sn: String? = nil, name: String? = nil) -> String? {
+        if let s = sn, !s.isEmpty, let e = find(sn: s, deviceName: name ?? "") { return e.keyHex }
+        let list = entries()
+        if list.isEmpty { return nil }
+        if list.count == 1 { return list[0].keyHex }
+        return list.max { ($0.lastUsedAt ?? 0) < ($1.lastUsedAt ?? 0) }?.keyHex
+    }
+
+    static func load() -> [UInt8]? {
+        guard let hex = loadHex() else { return nil }
+        return nbHexDecode(hex)
+    }
+
+    /// 旧签名：无 SN/GATT 名上下文时入库（SN 等身份信息由调用方后续 upsert 回填）。
+    static func save(_ key16: [UInt8]) {
+        guard key16.count == 16 else { return }
+        upsert(sn: "", deviceName: "", keyHex: nbHex(key16))
+    }
+
+    // MARK: 迁移（幂等：迁移完即删除旧源）
+
+    private static func migrateLegacy() {
+        // ① 旧 Keychain 单密钥账户（raw 16B）
+        let legacyQ: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: legacyAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        if SecItemCopyMatching(legacyQ as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data, data.count == 16 {
+            let hex = nbHex([UInt8](data))
+            if entriesVaultRaw().first(where: { $0.keyHex == hex }) == nil {
+                var list = entriesVaultRaw()
+                list.insert(NBKeyEntry(sn: "", deviceName: "", keyHex: hex,
+                                       addedAt: Date().timeIntervalSince1970 * 1000,
+                                       lastUsedAt: nil), at: 0)
+                save(list)
+            }
+            SecItemDelete(legacyQ as CFDictionary)
+        }
+        // ② 历史 UserDefaults 密钥
+        if let u = UserDefaults.standard.string(forKey: "mzmix.nb.key16"), u.count == 32 {
+            UserDefaults.standard.removeObject(forKey: "mzmix.nb.key16")
+            if entriesVaultRaw().first(where: { $0.keyHex == u.uppercased() }) == nil {
+                var list = entriesVaultRaw()
+                list.insert(NBKeyEntry(sn: "", deviceName: "", keyHex: u.uppercased(),
+                                       addedAt: Date().timeIntervalSince1970 * 1000,
+                                       lastUsedAt: nil), at: 0)
+                save(list)
+            }
+        }
+    }
+
+    /// 不触发迁移的原始读取（迁移流程内部用，防递归）
+    private static func entriesVaultRaw() -> [NBKeyEntry] {
+        var item: CFTypeRef?
+        let q: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data,
+              let list = try? JSONDecoder().decode([NBKeyEntry].self, from: data) else { return [] }
+        return list
+    }
+
+    private static func deleteVault() {
         let q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

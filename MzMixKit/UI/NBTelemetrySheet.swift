@@ -105,10 +105,16 @@ struct NBTelemetrySheet: View {
         }
     }
 
-    /// 身份读取成功且有已存密钥时自动登录（v1.3.1：配对过/导入过即免按键免输入）
+    /// 身份读取成功且有已存密钥时自动登录。
+    /// b84：密钥库按蓝牙信号匹配——身份 SN 优先、广播 GATT 名兜底，多台车密钥共存互不干扰。
     private func autoLoginIfStored() async {
-        guard nb.identity?.savedKey == true, let hex = storedKeyHex, !nb.authenticated else { return }
-        pairingNote = "检测到已存密钥，自动登录中…"
+        guard nb.identity?.savedKey == true, !nb.authenticated else { return }
+        let sn = nb.identity?.serial ?? ""
+        guard let hex = NBKeyStore.loadHex(matching: sn, name: nb.deviceName) else {
+            pairingNote = "密钥库无 \(sn) 的密钥（可临时配对或从网页版导入）"
+            return
+        }
+        pairingNote = "已匹配 \(sn) 的本地密钥，自动登录中…"
         await doLogin(hex: hex)
     }
 
@@ -190,6 +196,10 @@ struct NBTelemetrySheet: View {
                 } label: {
                     HStack {
                         Text(d.name.isEmpty ? "(无名设备)" : d.name).font(.caption.monospaced())
+                        // b84：广播名命中密钥库时提示（连接后按 SN 自动匹配登录）
+                        if keyEntries.contains(where: { $0.deviceName == d.name || $0.sn == d.name }) {
+                            Text("已存密钥").font(.caption2.weight(.semibold)).foregroundStyle(.cyan)
+                        }
                         Spacer()
                         Text("RSSI \(d.rssi)").font(.caption2).foregroundStyle(.gray)
                     }
@@ -258,6 +268,31 @@ struct NBTelemetrySheet: View {
             if !pairingNote.isEmpty {
                 Text(pairingNote).font(.caption2).foregroundStyle(.orange)
             }
+            // b84：多车机密钥库列表——每台车一条，连接后按 SN/GATT 名自动匹配登录
+            if !keyEntries.isEmpty {
+                Divider()
+                Text("本机密钥库（\(keyEntries.count) 台车机 · 连接后按蓝牙信号自动匹配）")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(.gray)
+                ForEach(keyEntries, id: \.keyHex) { e in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(e.sn.isEmpty ? (e.deviceName.isEmpty ? "未识别车机（迁移密钥）" : "名称 \(e.deviceName)") : "SN \(e.sn)")
+                                .font(.caption2.monospaced())
+                            Text("\(e.keyHex.prefix(4))…\(e.keyHex.suffix(4))")
+                                .font(.caption2).foregroundStyle(.gray)
+                        }
+                        Spacer()
+                        Button("删除") {
+                            NBKeyStore.remove(keyHex: e.keyHex)
+                            loadStoredKey()
+                            pairingNote = "已从密钥库删除一条密钥"
+                        }
+                        .font(.caption2)
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                    }
+                }
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity)
@@ -265,15 +300,18 @@ struct NBTelemetrySheet: View {
     }
 
     @State private var storedKeyHex: String?
+    @State private var keyEntries: [NBKeyEntry] = []
 
-    /// Keychain 优先，历史 UserDefaults 密钥自动迁移（v1.3.1）
+    /// b84：载入密钥库列表 + 当前车机匹配的密钥（Keychain 优先，历史单密钥/UserDefaults 自动迁移）
     private func loadStoredKey() {
-        if let k = NBKeyStore.loadHex() { storedKeyHex = k; return }
-        if let legacy = UserDefaults.standard.string(forKey: "mzmix.nb.key16"), legacy.count == 32 {
+        keyEntries = NBKeyStore.entries()
+        let sn = nb.identity?.serial ?? ""
+        storedKeyHex = NBKeyStore.loadHex(matching: sn, name: nb.deviceName)
+        if storedKeyHex == nil, let legacy = UserDefaults.standard.string(forKey: "mzmix.nb.key16"), legacy.count == 32 {
             let bytes = hexBytes(legacy)
             if bytes.count == 16 {
                 NBKeyStore.save(bytes)
-                storedKeyHex = legacy.uppercased()
+                loadStoredKey()
             }
         }
     }
@@ -307,6 +345,7 @@ struct NBTelemetrySheet: View {
             try await nb.login(key16: bytes)
             pairingNote = ""
             storedKeyHex = nbHex(bytes)
+            loadStoredKey() // b84：刷新密钥库列表（login 内部已按 SN 入库）
             onAuthenticated()
         } catch {
             pairingNote = "登录失败：\(error.localizedDescription)"
@@ -331,7 +370,8 @@ struct NBTelemetrySheet: View {
                     DispatchQueue.main.async { pairingNote = note }
                 }
                 storedKeyHex = nbHex(key)
-                pairingNote = "配对成功，密钥已存 Keychain"
+                loadStoredKey() // b84：刷新密钥库列表（pair 内部已按 SN 入库）
+                pairingNote = "配对成功，密钥已入库密钥库（Keychain）"
                 onAuthenticated()
             } catch {
                 pairingNote = "配对失败：\(error.localizedDescription)"
