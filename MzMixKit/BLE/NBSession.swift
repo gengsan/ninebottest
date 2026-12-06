@@ -662,7 +662,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
 
     // MARK: - 设备发现（手选列表）
 
-    func startDeviceScan() { transport.startDeviceScan() }
+    func startDeviceScan(ninebotOnly: Bool = false) { transport.startDeviceScan(ninebotOnly: ninebotOnly) }
     func stopDeviceScan() { transport.stopDeviceScan() }
     var onDeviceDiscovered: ((DiscoveredDevice) -> Void)? {
         get { transport.onDeviceDiscovered }

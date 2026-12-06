@@ -7,6 +7,8 @@ struct NBTelemetrySheet: View {
     @ObservedObject private var nb = NBSession.shared
     @Environment(\.dismiss) private var dismiss
     @State private var devices: [DiscoveredDevice] = []
+    /// b75：当前扫描模式。true=九号专用（按车型前缀过滤），false=全部设备（不过滤）。
+    @State private var scanNinebotOnly = true
     @State private var pairingNote = ""
     @State private var keyInput = ""
     @State private var busy = false
@@ -120,20 +122,17 @@ struct NBTelemetrySheet: View {
             Text(nb.authenticated ? "已认证 · 连续刷新\(nb.contOn ? "中" : "停")" : nb.statusText)
                 .font(.subheadline.weight(.semibold))
             Spacer()
-            Button(nb.connecting || nb.identity != nil ? "断开" : "扫描车机") {
-                if nb.connecting || nb.identity != nil {
+            if nb.connecting || nb.identity != nil {
+                Button("断开") {
                     nb.stopContinuous()
                     nb.transport.disconnect()
                     devices.removeAll()
-                } else {
-                    devices.removeAll()
-                    nb.startDeviceScan()
                 }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .tint(.cyan)
+                .disabled(busy)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.borderedProminent)
-            .tint(.cyan)
-            .disabled(busy)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
@@ -143,8 +142,39 @@ struct NBTelemetrySheet: View {
     // MARK: 设备列表
 
     private var deviceList: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("发现的车机（点选连接）").font(.caption).foregroundStyle(.gray)
+        VStack(alignment: .leading, spacing: 8) {
+            // b75：对齐网页端两个扫描按钮——九号专用（车型前缀过滤）/ 全部设备（不过滤）。
+            HStack(spacing: 8) {
+                Button {
+                    scanNinebotOnly = true
+                    startScan()
+                } label: {
+                    Label("九号专用", systemImage: "bicycle")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(scanNinebotOnly ? .cyan : .gray)
+
+                Button {
+                    scanNinebotOnly = false
+                    startScan()
+                } label: {
+                    Label("全部设备", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(scanNinebotOnly ? .gray : .cyan)
+            }
+            .disabled(busy)
+
+            Text(scanNinebotOnly
+                 ? "九号专用：仅列出 \(ninebotNamePrefixes.count) 种已知车型前缀的广播（车机需通电）"
+                 : "全部设备：列出所有 BLE 广播，含非九号设备（可手动点选尝试）")
+                .font(.caption2).foregroundStyle(.gray)
+
+            Divider()
             if devices.isEmpty {
                 Text("扫描中…（车机需通电）").font(.caption2).foregroundStyle(.gray)
             }
@@ -172,6 +202,12 @@ struct NBTelemetrySheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0x94a3b8).opacity(0.2), lineWidth: 1))
+    }
+
+    /// 按当前模式（scanNinebotOnly）重新扫描。切换模式会清空旧列表。
+    private func startScan() {
+        devices.removeAll()
+        nb.startDeviceScan(ninebotOnly: scanNinebotOnly)
     }
 
     // MARK: 身份卡

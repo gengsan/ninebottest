@@ -16,6 +16,22 @@ struct DiscoveredDevice: Identifiable, Equatable {
     var rssi: Int
 }
 
+/// 九号车机 BLE 名称前缀（对齐网页 nbprotocol.js 的 MODEL_ENTRIES）。
+/// 「九号专用」扫描按这 19 种前缀过滤；「全部设备」扫描不过滤（对齐网页 nbBtnScan / nbBtnScanAll）。
+/// 用户车机 0WDAB2416J4314 的前缀 0WDA 在列表中。
+let ninebotNamePrefixes: [String] = [
+    "2PDE", "2PDA", "0WDA", "2PDD", "2VDA", "1RDA", "1RDF", "N4DE", "N4DI",
+    "1PDB", "0KDK", "0MDA", "26DA", "36DC", "36DB", "3QDB", "4LDA", "4LDB", "2HDC"
+]
+
+/// 设备名是否像九号车机：前 4 位命中已知车型前缀（大小写不敏感）。
+/// 对齐网页 Web Bluetooth 的 `namePrefix` filters 语义。
+func isNinebotName(_ name: String?) -> Bool {
+    guard let name, name.count >= 4 else { return false }
+    let prefix = String(name.prefix(4)).uppercased()
+    return ninebotNamePrefixes.contains(prefix)
+}
+
 final class CoreBluetoothTransport: NSObject {
     weak var delegate: BLETransportDelegate?
     /// 过程日志（扫描回退、设备名等），供 UI 直接展示，避免"点了没反应"。
@@ -38,6 +54,8 @@ final class CoreBluetoothTransport: NSObject {
     private var wantsConnection = false
     /// 手选模式：正在展示设备列表，didDiscover 只上报不自动连接。
     private var pickerMode = false
+    /// 手选扫描过滤：true=仅上报九号车型前缀设备（对齐网页 nbBtnScan），false=全量（nbBtnScanAll）。
+    private var pickerNinebotOnly = false
     /// 手选扫描期间发现的设备（id → peripheral），点选后直接发起 GATT 连接。
     private var discovered: [UUID: CBPeripheral] = [:]
     /// 已记录过广播摘要的车机 id（防刷屏；每次开扫清空）。
@@ -113,19 +131,23 @@ final class CoreBluetoothTransport: NSObject {
 
     // MARK: 手选连接（v1.1.2：用户从设备列表里挑）
 
-    /// 打开设备列表扫描：全量无过滤，发现即回调（不自动连接）。
-    func startDeviceScan() {
+    /// 打开设备列表扫描。ninebotOnly=true 只显示九号车机（按车型前缀过滤，
+    /// 对齐网页 nbBtnScan）；false 全量不过滤（对齐网页 nbBtnScanAll）。发现即回调，不自动连接。
+    func startDeviceScan(ninebotOnly: Bool = false) {
         guard central.state == .poweredOn else {
             eventLog?("蓝牙未就绪，稍后再试")
             return
         }
         pickerMode = true
+        pickerNinebotOnly = ninebotOnly
         unfilteredScan = false
         discovered.removeAll()
         loggedAdvDevices.removeAll()
         central.scanForPeripherals(withServices: nil,
                                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
-        eventLog?("设备列表扫描中…（车机请通电唤醒）")
+        eventLog?(ninebotOnly
+                  ? "九号专用扫描中…（仅列出 \(ninebotNamePrefixes.count) 种已知车型，车机请通电）"
+                  : "全量扫描中…（列出所有 BLE 广播设备）")
     }
 
     func stopDeviceScan() {
@@ -383,6 +405,9 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
         }
 
         if pickerMode {
+            // 九号专用模式：只上报命中已知车型前缀的设备（对齐网页 namePrefix filters）。
+            // 全量模式：所有 BLE 广播设备都上报。
+            if pickerNinebotOnly && !isNinebotName(name) { return }
             discovered[peripheral.identifier] = peripheral
             onDeviceDiscovered?(DiscoveredDevice(id: peripheral.identifier,
                                                  name: name ?? "", rssi: RSSI.intValue))
