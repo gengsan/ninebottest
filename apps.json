@@ -16,9 +16,9 @@
         {
           "version": "1.4.20",
           "build": 85,
-          "date": "2026-12-12T06:59:10Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-12T07:35:23Z",
+          "size": 7785654,
+          "sha256": "5f161550369da56e5c0f6e2476de6761c1b180d79707e60c86fcb9a7c0dbda1a",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b85：机械式二代配对链路修复——PRE_COMM 名材料双策略自动探测（广播名后16/前16字节，≤16字符时等价故Mz MIX无回归）；SN 长度自适应（不再写死14字节）；配对 0x5C 循环重发直到车机确认（P键时序对齐NinebotDash）；IPA 按真实广播名重建加密上下文（去掉写死车机名）；九号定制GATT档位支持（通知特征 6e400004）；厂商广播解析（协议版本/型号码/SN长度/通电状态）并纳入九号族扫描识别。",
           "minOSVersion": "16.0"
