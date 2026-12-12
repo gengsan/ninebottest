@@ -420,7 +420,9 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
             if let advInfo { advInfos[peripheral.identifier] = advInfo }
         }
         // 九号族判定：已知车型前缀 或 厂商广播可解析（老车型不在前缀表里，靠广播识别）
-        let isNinebotFamily = isNinebotName(name) || advInfo?.modelCode != nil
+        // 注意用 flatMap 展开——`advInfo?.modelCode != nil` 是双层 Optional，
+        // 在 modelCode 为 nil 但广播可解析时会被误判为真。
+        let isNinebotFamily = isNinebotName(name) || advInfo.flatMap { $0.modelCode } != nil
 
         // 车机广播记录：每台只记一次，供判断仪表休眠/唤醒状态（广播里的 service/manufacturer data 会变）
         let looksLikeVehicle = (name?.hasPrefix("0WDAB") == true)

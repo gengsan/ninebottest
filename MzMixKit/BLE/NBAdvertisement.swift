@@ -30,12 +30,10 @@ struct NBAdvInfo: Equatable {
     /// 型号代号（如 "0WDA"）——型号码高 8 位为 ASCII 字符，低 8 位为 ASCII 字符
     var modelCodeText: String? {
         guard let modelCode else { return nil }
-        let hi = UInt8((modelCode >> 8) & 0xFF)
-        let lo = UInt8(modelCode & 0xFF)
-        guard let hiScalar = UnicodeScalar(hi), let loScalar = UnicodeScalar(lo),
-              hiScalar.value >= 0x20, hiScalar.value < 0x7F,
-              loScalar.value >= 0x20, loScalar.value < 0x7F else { return nil }
-        return String([hiScalar, loScalar])
+        let hiByte = UInt8((modelCode >> 8) & 0xFF)
+        let loByte = UInt8(modelCode & 0xFF)
+        guard hiByte >= 0x20, hiByte < 0x7F, loByte >= 0x20, loByte < 0x7F else { return nil }
+        return String(bytes: [hiByte, loByte], encoding: .ascii)
     }
 
     /// 解析 CoreBluetooth 的 manufacturerData（首两字节为厂商 ID 的线上字节序）
