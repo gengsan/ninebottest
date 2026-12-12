@@ -54,6 +54,7 @@ struct NBTelemetrySheet: View {
                     if let id = nb.identity { identityCard(id) }
                     if !nb.authenticated { authActions }
                     if nb.authenticated {
+                        rangeModeCard
                         telemetryCards
                         speedLockCard
                         speedStateCard
@@ -386,17 +387,60 @@ struct NBTelemetrySheet: View {
 
     // MARK: 要素卡
 
+    /// b132：续航口径切换（NinebotDash v1.7.1「标准预估 0x25 / 动态精准 0xAF」）
+    /// 两个寄存器都常读，本地只决定仪表与要素卡显示哪一个；所选口径无值时回退另一个。
+    private var rangeModeCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("续航口径").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(rangeModeLabel).font(.caption).foregroundStyle(.gray)
+            }
+            Picker("续航口径", selection: Binding(
+                get: { UserDefaults.standard.string(forKey: "mzmix.nb.rangemode") ?? "precise" },
+                set: { UserDefaults.standard.set($0, forKey: "mzmix.nb.rangemode") }
+            )) {
+                Text("精准（0xAF 动态）").tag("precise")
+                Text("常规（0x25 预估）").tag("standard")
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
+    }
+
     private var telemetryCards: some View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
             teleCard("车速", fmt(nb.tele["speedKmh"], "%.0f") + " km/h", .cyan)
             teleCard("电量", nb.tele["batteryPercent"].map { "\(Int($0))%" } ?? "--", batteryTint)
             teleCard("电压", fmt(effectiveVoltage, "%.1f") + " V")
             teleCard("功率", fmt(nb.tele["powerWatts"], "%.0f") + " W", (nb.tele["powerWatts"] ?? 0) < 0 ? .green : .orange)
-            teleCard("续航", fmt(nb.tele["rangeKm"], "%.1f") + " km", .green)
+            teleCard("续航", fmt(effectiveRange, "%.1f") + " km", .green)
             teleCard("总里程", fmt(nb.tele["odometer"], "%.1f") + " km")
             teleCard("限速", speedLockText, speedLockTint)
             teleCard("胎压", tireText, .teal)
+            // b132：NinebotDash v1.6.7~v1.7.1 移植——车机原厂只读点位
+            teleCard("档位", nb.gearLabel ?? "--", .cyan)
+            teleCard("单程极速", fmt(nb.tele["tripMaxSpeed"], "%.1f") + " km/h", .orange)
+            teleCard("单程均速", fmt(nb.tele["tripAvgSpeed"], "%.1f") + " km/h")
+            teleCard("单程时长", fmtDuration(nb.tele["tripDurationSec"]))
+            teleCard("车身温度", fmt(nb.tele["bodyTemp"], "%.0f") + " ℃")
+            teleCard("控制器电压", fmt(nb.tele["ctrlVoltage"], "%.1f") + " V")
+            teleCard("氮气", nb.tele["nos"].map { "\(Int($0))%" } ?? "--", .teal)
+            teleCard("KERS", nb.tele["kers"].map { String(Int($0)) } ?? "--")
+            teleCard("车温上限", fmt(nb.tele["chargeCutoffV"], "%.1f") + " V")
+            teleCard("剩余容量", fmt(nb.tele["remainingAh"], "%.2f") + " Ah")
+            teleCard("状态字", nb.tele["statusWord"].map { String(Int($0)) } ?? "--")
+            teleCard("错误码", nb.tele["errorCode"].map { String(Int($0)) } ?? "--", .red)
+            teleCard("告警码", nb.tele["warnCode"].map { String(Int($0)) } ?? "--", .orange)
         }
+    }
+
+    /// b132：秒 → 时:分:秒
+    private func fmtDuration(_ sec: Double?) -> String {
+        guard let s = sec, s.isFinite, s >= 0 else { return "--" }
+        let total = Int(s.rounded())
+        return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
     }
 
     private func teleCard(_ label: String, _ value: String, _ color: Color = .primary) -> some View {
@@ -418,6 +462,16 @@ struct NBTelemetrySheet: View {
     }
 
     private var effectiveVoltage: Double? { nb.tele["voltageAlt"] ?? nb.tele["voltage"] }
+    /// b132：续航口径——「精准」= 0xAF（动态精准），「常规」= 0x25（标准预估）；两者都常读
+    private var effectiveRange: Double? {
+        let mode = UserDefaults.standard.string(forKey: "mzmix.nb.rangemode") ?? "precise"
+        let precise = nb.tele["rangeKm"], coarse = nb.tele["rangeCoarseKm"]
+        return mode == "standard" ? (coarse ?? precise) : (precise ?? coarse)
+    }
+    /// b132：当前续航口径的可读名
+    private var rangeModeLabel: String {
+        (UserDefaults.standard.string(forKey: "mzmix.nb.rangemode") ?? "precise") == "standard" ? "常规 0x25" : "精准 0xAF"
+    }
     private var batteryTint: Color {
         switch nb.tele["batteryPercent"] {
         case .some(let p) where p <= 20: return .red

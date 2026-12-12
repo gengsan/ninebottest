@@ -79,6 +79,8 @@ final class NBDashVM: ObservableObject {
         d.speedHistory = [8, 14, 22, 30, 26, 34, 32, 28, 36, 40, 32, 24, 18, 26, 32]
         d.tireFront = 2.4; d.tireRear = 2.35; d.tireTempF = 31; d.tireTempR = 33
         d.durationSec = 1420; d.connected = true; d.clockSec = "12:00:00"; d.t = 0
+        // b132：模拟骑行也给出档位/氮气，避免演示时徽章缺失
+        d.gear = "D"; d.nos = 0; d.locked = false
         for t in NBDashThemes.THEMES {
             // b82 修复：主题主视觉字号/坐标按 848×480 主画布的绝对像素设计（速度数字 116~168px），
             // 直接在 232×132 缩略图分辨率渲染会变成"速度数字占满整张缩略图"。
@@ -186,18 +188,36 @@ final class NBDashVM: ObservableObject {
         let trip: Double? = demo ? demoTele["trip"] : (nb.tripKm > 0 ? nb.tripKm : nil)
         let durationSec = Date().timeIntervalSince(rideStartAt)
         let rideH = durationSec / 3600
-        let avg: Double? = (trip ?? 0) > 0 && rideH > 0.002 ? ((trip! / rideH * 10).rounded() / 10) : nil
+        // b132：均速优先用车机单程均速（0x27），无值时退回本地累计行程 / 骑行时长
+        let carAvg = src["tripAvgSpeed"]
+        let avg: Double? = (carAvg != nil) ? carAvg
+            : ((trip ?? 0) > 0 && rideH > 0.002 ? ((trip! / rideH * 10).rounded() / 10) : nil)
+        // b132：极速优先用车机单程极速（0x24），无值时用本地会话峰值
+        let carMax = src["tripMaxSpeed"]
+        let maxShown: Double? = (carMax != nil && carMax! > 0) ? carMax : (maxSpeed > 0 ? maxSpeed : nil)
+        // b132：时长优先用车机单程运行时长（0xBA，秒）
+        let carDur = src["tripDurationSec"]
+        let durShown: Double = carDur ?? durationSec
+        // b132：续航口径——「精准」= 0xAF（动态精准），「常规」= 0x25（标准预估）；两者都常读
+        let rangeMode = UserDefaults.standard.string(forKey: "mzmix.nb.rangemode") ?? "precise"
+        let preciseRange = src["rangeKm"]
+        let coarseRange = src["rangeCoarseKm"]
+        let rangeVal: Double? = rangeMode == "standard" ? (coarseRange ?? preciseRange) : (preciseRange ?? coarseRange)
 
         var d = NBDashData()
         d.speed = speed
-        d.maxSpeed = maxSpeed > 0 ? maxSpeed : nil
+        d.maxSpeed = maxShown
         d.battery = src["batteryPercent"]
         d.voltage = src["voltage"]
         d.power = power
-        d.range = src["rangeKm"]
+        d.range = rangeVal
         d.trip = trip
         d.odometer = src["odometer"]
         d.avgSpeed = avg
+        d.gear = demo ? "D" : nb.gearLabel
+        d.locked = demo ? false : nb.vehicleLocked
+        d.nos = src["nos"]
+        d.rangeMode = rangeMode
         d.peakPower = peakPower != 0 ? peakPower : nil
         d.peakRegen = peakRegen != 0 ? peakRegen : nil
         d.longitudinalG = longitudinalG
@@ -207,7 +227,7 @@ final class NBDashVM: ObservableObject {
         d.tireTempF = src["tireTempF"]; d.tireTempR = src["tireTempR"]
         d.connected = nb.authenticated
         d.demo = demo
-        d.durationSec = durationSec
+        d.durationSec = durShown
         d.clockSec = clockFmt.string(from: Date())
         d.t = Date().timeIntervalSince1970
         return d

@@ -77,20 +77,76 @@ enum NBProtocol {
         let unit: String
         /// 连续刷新周期 ms：250 快层 / 2000 中层 / 30000 慢层（nbdebug.js CONT_PERIODS）
         var periodMs: Int { NBContPeriods.byRegister[register] ?? 30000 }
+        /// 哨兵值：0xFFFF 表示寄存器无有效值（NinebotDash v1.7.x 实车约定），解码时应丢弃
+        var sentinel: Int? { NBProtocol.sentinelFor(field) }
     }
 
     static let disBoard = NBConstants.disBoardId
+
+    /// 九号 Dash 约定：这些点位读到 0xFFFF = 无效值，必须丢弃（否则会显示成 6553.5 km 之类）。
+    static func sentinelFor(_ field: String) -> Int? {
+        switch field {
+        case "rangeKm", "rangeCoarseKm", "tripMaxSpeed", "tripAvgSpeed", "tripDuration", "nos":
+            return 0xFFFF
+        default:
+            return nil
+        }
+    }
+
+    /// 档位标签映射（DIS 0x01:0x09 set_gear）——来源 zyfzsi/NinebotDash v1.6.7+（实车验证于 Mz330）。
+    /// Dz110P Mk2（SN 前缀 N4DI）沿用自有标签：2=C 3=F 5=x1 6=x2。
+    static func decodeGear(raw: Int, serial: String?) -> String? {
+        guard (0...15).contains(raw) else { return nil }
+        let dz = (serial ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("N4DI")
+        switch raw {
+        case 0: return "A"
+        case 1: return "E"
+        case 2: return dz ? "C" : "D"
+        case 3: return dz ? "F" : "S"
+        case 4: return "4"
+        case 5: return dz ? "x1" : "X1"
+        case 6: return dz ? "x2" : "X2"
+        default: return "G\(raw)"
+        }
+    }
+
+    /// Dz110P Mk2 判定：SN 前四位 N4DI。
+    static func usesDz110PMk2GearLabels(serial: String?) -> Bool {
+        (serial ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased().hasPrefix("N4DI")
+    }
 
     static let telemetrySpecs: [TelemetrySpec] = [
         TelemetrySpec(field: "speedKmh", register: 0x26, length: 2, scale: 0.1, signed: false, board: disBoard, label: "车速", unit: "km/h"),
         TelemetrySpec(field: "batteryPercent", register: 0xB5, length: 2, scale: 1, signed: false, board: disBoard, label: "电量", unit: "%"),
         TelemetrySpec(field: "powerWatts", register: 0xBD, length: 2, scale: 1, signed: true, board: disBoard, label: "功率", unit: "W"),
         TelemetrySpec(field: "rangeKm", register: 0xAF, length: 2, scale: 0.1, signed: false, board: disBoard, label: "精准续航", unit: "km"),
+        // b132：0x25 = 常规/标准预估续航（0xAF = 动态精准）。两者同时读，按用户口径选择展示。
+        TelemetrySpec(field: "rangeCoarseKm", register: 0x25, length: 2, scale: 0.1, signed: false, board: disBoard, label: "常规续航", unit: "km"),
         TelemetrySpec(field: "voltage", register: 0xB1, length: 2, scale: 0.01, signed: false, board: disBoard, label: "总线电压 0xB1", unit: "V"),
         TelemetrySpec(field: "voltageAlt", register: 0x33, length: 2, scale: 0.01, signed: false, board: disBoard, label: "电压 0x33 保护板源", unit: "V"),
         TelemetrySpec(field: "odometer", register: 0xB7, length: 4, scale: 0.001, signed: false, board: disBoard, label: "总里程", unit: "km"),
         TelemetrySpec(field: "speedLock", register: 0x93, length: 2, scale: 1, signed: false, board: disBoard, label: "限速锁 0x93", unit: "km/h"),
-        TelemetrySpec(field: "ratedSpeed", register: 0x48, length: 2, scale: 0.1, signed: false, board: disBoard, label: "额定上限 0x48", unit: "km/h")
+        TelemetrySpec(field: "ratedSpeed", register: 0x48, length: 2, scale: 0.1, signed: false, board: disBoard, label: "额定上限 0x48", unit: "km/h"),
+        // ---- b132：移植 NinebotDash v1.6.7~v1.7.1 已实车验证的九号原厂只读点位 ----
+        // 0x09 = 实时档位 set_gear（1~2B LE，低字节 0..6，高字节须为 0）
+        TelemetrySpec(field: "gearRaw", register: 0x09, length: 2, scale: 1, signed: false, board: disBoard, label: "档位 0x09", unit: ""),
+        // 0x24 = 单程最高速（×0.1 km/h）；0x27 = 单程平均速（×0.1 km/h）
+        TelemetrySpec(field: "tripMaxSpeed", register: 0x24, length: 2, scale: 0.1, signed: false, board: disBoard, label: "单程极速", unit: "km/h"),
+        TelemetrySpec(field: "tripAvgSpeed", register: 0x27, length: 2, scale: 0.1, signed: false, board: disBoard, label: "单程均速", unit: "km/h"),
+        // 0xBA = 单程运行时长（单位：秒）
+        TelemetrySpec(field: "tripDurationSec", register: 0xBA, length: 2, scale: 1, signed: false, board: disBoard, label: "单程时长", unit: "s"),
+        // 0xB2 = DIS 车辆状态（bit1=1 锁车/关机，0 解锁/开机）——开机判定首选源
+        TelemetrySpec(field: "disStatus", register: 0xB2, length: 2, scale: 1, signed: false, board: disBoard, label: "车辆状态 0xB2", unit: ""),
+        // 0x5E = 氮气 rNos（低字节 nos_value 0..100，高字节 nos_open 0/1）
+        TelemetrySpec(field: "nos", register: 0x5E, length: 2, scale: 1, signed: false, board: disBoard, label: "氮气 0x5E", unit: "%"),
+        // 0x3E = 车身温度（℃）；0x47 = 控制器电压（×0.01 V）
+        TelemetrySpec(field: "bodyTemp", register: 0x3E, length: 2, scale: 1, signed: true, board: disBoard, label: "车身温度", unit: "℃"),
+        TelemetrySpec(field: "ctrlVoltage", register: 0x47, length: 2, scale: 0.01, signed: false, board: disBoard, label: "控制器电压", unit: "V"),
+        // 0x7B = KERS；0x1B/0x1C/0x1D = 错误码 / 告警码 / 状态字
+        TelemetrySpec(field: "kers", register: 0x7B, length: 2, scale: 1, signed: false, board: disBoard, label: "KERS", unit: ""),
+        TelemetrySpec(field: "errorCode", register: 0x1B, length: 2, scale: 1, signed: false, board: disBoard, label: "错误码", unit: ""),
+        TelemetrySpec(field: "warnCode", register: 0x1C, length: 2, scale: 1, signed: false, board: disBoard, label: "告警码", unit: ""),
+        TelemetrySpec(field: "statusWord", register: 0x1D, length: 2, scale: 1, signed: false, board: disBoard, label: "状态字", unit: "")
     ]
 
     static func spec(field: String) -> TelemetrySpec? {
@@ -106,6 +162,21 @@ enum NBProtocol {
         guard n >= 2 else { return nil }
         var raw = 0
         for j in 0..<n { raw += Int(data[j]) * (1 << (8 * j)) }
+        // b132：哨兵过滤——0xFFFF 表示该点位无有效值（NinebotDash v1.7.x 实车约定）
+        if let sentinel = spec.sentinel, raw == sentinel { return nil }
+        // b132：档位特殊解码——1~2B LE，低字节为档位值，高字节必须为 0，否则视为无效
+        if spec.field == "gearRaw" {
+            let low = Int(data[0])
+            let high = data.count >= 2 ? Int(data[1]) : 0
+            guard high == 0, (0...15).contains(low) else { return nil }
+            return (spec.field, Double(low), low)
+        }
+        // b132：氮气 0x5E——低字节 nos_value(0..100)，高字节 nos_open(0/1)
+        if spec.field == "nos" {
+            let b0 = Int(data[0]), b1 = Int(data[1])
+            guard b0 <= 100, b1 <= 1 else { return nil }
+            return (spec.field, Double(b0), raw)
+        }
         var value = Double(raw) * spec.scale
         if spec.signed && raw >= (1 << (8 * n - 1)) {
             value = (Double(raw) - pow(2.0, Double(8 * n))) * spec.scale
@@ -119,7 +190,11 @@ enum NBProtocol {
 enum NBContPeriods {
     // b76 省电：快层 250→400ms（对齐网页 web-b123，2.5Hz 骑行仍接近实时，减少 BLE 唤醒约 40%）
     static let byRegister: [UInt8: Int] = [0x26: 400, 0xBD: 400, 0xB1: 400, 0x33: 400,
-                                           0xB5: 2000, 0xAF: 2000, 0x93: 2000, 0x48: 2000]
+                                           0xB5: 2000, 0xAF: 2000, 0x93: 2000, 0x48: 2000,
+                                           // b132：档位 0x09 与车辆状态 0xB2 走快层（骑行中实时性高）；
+                                           // 0x25/0x24/0x27/0xBA/0x5E 走中层（单程/氮气类，2s 足够）。
+                                           0x09: 400, 0xB2: 400,
+                                           0x25: 2000, 0x24: 2000, 0x27: 2000, 0xBA: 2000, 0x5E: 2000]
     static let tirePeriodMs = 2000
     static let tireMissLimit = 3
     static let tireCooldownMs = 10 * 60 * 1000

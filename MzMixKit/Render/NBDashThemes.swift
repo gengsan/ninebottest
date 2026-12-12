@@ -79,6 +79,12 @@ struct NBDashData {
     var demo = false
     var clockSec = "--:--"
     var t: Double = 0
+    // b132：NinebotDash v1.6.7~v1.7.1 移植——车机实时档位（DIS 0x09）、锁车态（0xB2）、
+    // 氮气（0x5E）、续航口径（0x25 常规 / 0xAF 精准）
+    var gear: String?
+    var locked: Bool?
+    var nos: Double?
+    var rangeMode: String = "precise"
 }
 
 // MARK: - 数字/文本格式化（对齐 web num/compassLabel/fmtDur/fmtG）
@@ -319,6 +325,16 @@ enum NBDashThemes {
         let src = d.gpsActive ? "GPS " + nbNum(d.gpsSpeed, 1) + " km/h"
             : (d.demo ? "模拟骑行" : (d.connected ? "BLE 实车" : "未连接"))
         nbTxt(ctx, src, W - 16, 26, "700 14px ui-monospace", muted, "right")
+        // b132：车机实时档位（DIS 0x09）/ 氮气（0x5E）/ 锁车态（0xB2）——NinebotDash v1.6.7+ 原厂只读
+        var badges: [String] = []
+        if let g = d.gear, !g.isEmpty { badges.append("档 " + g) }
+        if let nos = d.nos, nos.isFinite { badges.append("NOS " + String(Int(nos.rounded())) + "%") }
+        if d.locked == true { badges.append("已锁") }
+        if !badges.isEmpty {
+            let srcW = (src as NSString).size(withAttributes: [.font: nbFont("700 14px ui-monospace")]).width
+            nbTxt(ctx, badges.joined(separator: " · "), W - 16 - srcW - 14, 26, "700 14px ui-monospace",
+                  d.locked == true ? nbColor("#ef4444") : accentTxt, "right")
+        }
         ctx.setStrokeColor(borderColor.cgColor); ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: 14, y: 36)); ctx.addLine(to: CGPoint(x: W - 14, y: 36)); ctx.strokePath()
 
@@ -385,6 +401,17 @@ enum NBDashThemes {
         nbTxt(ctx, htxt, W / 2, topY, "700 \(Int(fTop - 4))px ui-monospace", accentTxt, "center")
         let src = d.gpsActive ? "GPS " + nbNum(d.gpsSpeed, 1) : (d.demo ? "模拟" : (d.connected ? "BLE" : "待连"))
         nbTxt(ctx, src, W - pad, topY, "700 \(Int(fTop - 6))px ui-monospace", muted, "right")
+        // b132：车机实时档位（DIS 0x09）/ 氮气（0x5E）/ 锁车态（0xB2）——NinebotDash v1.6.7+ 原厂只读
+        var badges: [String] = []
+        if let g = d.gear, !g.isEmpty { badges.append("档 " + g) }
+        if let nos = d.nos, nos.isFinite { badges.append("NOS " + String(Int(nos.rounded())) + "%") }
+        if d.locked == true { badges.append("已锁") }
+        if !badges.isEmpty {
+            let srcW = (src as NSString).size(withAttributes: [.font: nbFont("700 \(Int(fTop - 6))px ui-monospace")]).width
+            nbTxt(ctx, badges.joined(separator: " · "), W - pad - srcW - 10, topY,
+                  "700 \(Int(fTop - 6))px ui-monospace",
+                  d.locked == true ? nbColor("#ef4444") : accentTxt, "right")
+        }
         ctx.setStrokeColor(borderColor.cgColor); ctx.setLineWidth(1)
         ctx.move(to: CGPoint(x: pad, y: ruleY)); ctx.addLine(to: CGPoint(x: W - pad, y: ruleY)); ctx.strokePath()
 

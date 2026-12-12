@@ -23,6 +23,10 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     @Published var tireRear: Double?
     /// 单程里程（速度积分，网页版同源算法）
     @Published var tripKm: Double = 0
+    /// b132：车机实时档位标签（DIS 0x01:0x09，按车型解码： Dz110P Mk2 用 C/F/x1/x2）
+    @Published var gearLabel: String?
+    /// b132：车辆锁车/开机态（DIS 0x01:0xB2 bit1：true=锁车/关机，false=解锁/开机）
+    @Published var vehicleLocked: Bool?
 
     let transport = CoreBluetoothTransport()
     private(set) var enc: NBEncryption2
@@ -691,6 +695,23 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         DispatchQueue.main.async {
             self.tele[field] = value
             if field == "speedKmh" { self.integrateTrip(speedKmh: value) }
+            // b132：档位原始值 → 标签（Dz110P Mk2 按 SN 前缀 N4DI 用 C/F/x1/x2）
+            if field == "gearRaw", let v = value {
+                let serial = self.identity?.serial
+                let label = NBProtocol.decodeGear(raw: Int(v.rounded()), serial: serial)
+                if label != self.gearLabel {
+                    self.gearLabel = label
+                    self.log("车机档位：\(label ?? "--")（原始值 \(Int(v.rounded()))）")
+                }
+            }
+            // b132：车辆锁车态（0xB2 bit1）——NinebotDash v1.7.1 首选开机判定源
+            if field == "disStatus", let v = value {
+                let locked = (Int(v.rounded()) & 0x0002) != 0
+                if locked != self.vehicleLocked {
+                    self.vehicleLocked = locked
+                    self.log("车辆状态：\(locked ? "已锁车/关机" : "已解锁/开机")（0xB2=0x\(String(Int(v.rounded()), radix: 16))）")
+                }
+            }
         }
     }
 
