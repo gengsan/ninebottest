@@ -5,7 +5,9 @@ import Combine
 /// v1.3.0：独立 CoreBluetoothTransport 实例（独立 GATT 会话），与 legacy DashboardController 互不影响。
 final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     /// 共享单例：主屏仪表与 NB 控制台共用同一 GATT 会话（b65，网页版单页同源）
-    static let shared = NBSession(deviceName: "0WDAB2416J4314")
+    /// b131：deviceName 仅为占位——真实广播名在 GATT 就绪后自动绑定。
+    /// 广播名是 Encryption2 初始掩码的密钥材料，写死名字会让换车型必然配对失败。
+    static let shared = NBSession(deviceName: "")
 
     // MARK: - 对外状态（UI 绑定）
     @Published var statusText = "未连接"
@@ -23,8 +25,8 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     @Published var tripKm: Double = 0
 
     let transport = CoreBluetoothTransport()
-    let enc: NBEncryption2
-    private(set) var deviceName: String
+    private(set) var enc: NBEncryption2
+    var deviceName: String
 
     // 协议状态
     private var counter = 2
@@ -186,25 +188,68 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     // MARK: - 身份/认证三段式
 
     /// 身份读取：明文 5A A5 00 3E 04 5B 00（initial 帧）
+    /// b131：名材料双策略探测——先「广播名后16字节」（NinebotDash，实车验证于 Gen2 车型），
+    /// 无应答再试「前16字节」（NinebotDebug，保持原行为）。名字 >16 字符时两者掩码不同。
     func precomm() async throws -> NBIdentity {
-        let p = try newPending(predicate: { f in f.count >= 37 && f[3] == 0x04 && f[5] == 0x5B },
-                               timeoutMs: 6000, isInitial: true)
+        var lastError: Error?
+        for (idx, v) in [NBKeyVariant.suffix, .prefix].enumerated() {
+            enc.setVariant(v)
+            counter = 2
+            highestReceived = -1
+            log("PRE_COMM 名材料策略=\(v.rawValue)（广播名「\(deviceName)」）")
+            do {
+                return try await precommOnce(timeoutMs: idx == 0 ? 3500 : 6000)
+            } catch {
+                lastError = error
+                log("名材料策略「\(v.rawValue)」失败：\(error.localizedDescription)，换下一策略重试")
+            }
+        }
+        throw NBError.notAuthenticated("车辆未响应 PRE_COMM（0x5B）：两种名材料策略均无应答——\(lastError?.localizedDescription ?? "无更多信息")")
+    }
+
+    private func precommOnce(timeoutMs: Int) async throws -> NBIdentity {
+        let p = try newPending(predicate: { f in f.count >= 30 && f[3] == 0x04 && f[5] == 0x5B },
+                               timeoutMs: timeoutMs, isInitial: true)
         let plain: [UInt8] = [0x5A, 0xA5, 0x00, 0x3E, 0x04, 0x5B, 0x00]
         log("TX \(nbHex(plain)) (initial)")
         writeWire(try enc.encryptInitial(plain))
         let f = try await awaitPending(p)
         let savedKey = f[6] != 0
         let authParam = Array(f[7..<23])
-        let serialBytes = Array(f[23..<37])
+        // b131：SN 长度自适应（机械式二代修复）。0x5B 回包 payload = savedKey(1) + authParam(16) + SN(N)，
+        // 故 N = payloadLen - 17。原实现写死 [23,37) 与 14 字符正则，遇到非 14 字节 SN 的车机直接失败。
+        let payloadLen = Int(f[2] & 0xFF)
+        let snLen = payloadLen - 17
+        guard snLen >= 6, snLen <= 24, f.count >= 23 + snLen else {
+            throw NBError.notAuthenticated("车辆身份帧长度异常，无法确定 SN 长度：payload=\(payloadLen)")
+        }
+        var serialBytes = Array(f[23..<(23 + snLen)])
+        // 部分固件在 SN 后附带应答字节 → 修剪尾部非字母数字字节
+        while let last = serialBytes.last,
+              !(last >= 0x30 && last <= 0x39), !(last >= 0x41 && last <= 0x5A) {
+            serialBytes.removeLast()
+        }
         let serial = String(bytes: serialBytes, encoding: .ascii)?
             .replacingOccurrences(of: "\0", with: "").trimmingCharacters(in: .whitespaces).uppercased() ?? ""
-        guard serial.range(of: "^[A-Z0-9]{14}$", options: .regularExpression) != nil else {
-            throw NBError.notAuthenticated("车辆未返回有效的 14 字节序列号：\(serial)")
+        guard serial.range(of: "^[A-Z0-9]{6,24}$", options: .regularExpression) != nil else {
+            throw NBError.notAuthenticated("车辆未返回有效的序列号：\(serial)")
         }
         let id = NBIdentity(savedKey: savedKey, authParam: authParam, serialBytes: serialBytes, serial: serial)
-        log("车辆身份 SN=\(serial) savedKey=\(savedKey) authParam=\(nbHex(authParam))")
+        log("车辆身份 SN=\(serial)（\(serialBytes.count) 字节）savedKey=\(savedKey) authParam=\(nbHex(authParam))")
         DispatchQueue.main.async { self.identity = id }
         return id
+    }
+
+    /// b131：按真实广播名重建加密上下文。
+    /// 广播名是 PRE_COMM 初始掩码的密钥材料——沿用写死的车机名会让掩码必错（换车型必失败）。
+    func rebindDevice(name: String) {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !n.isEmpty, n != deviceName else { return }
+        log("广播名更新：\(deviceName) → \(n)，重建加密上下文")
+        deviceName = n
+        enc = NBEncryption2(bluetoothName: n)
+        counter = 2
+        highestReceived = -1
     }
 
     /// 认证：5D 00 + S/N，等待 5D 应答 status=1
@@ -251,12 +296,34 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         }
         try enc.establishPairing(auth16: id.authParam)
         highestReceived = -1
-        let p = try newPending(predicate: { f in f.count >= 7 && f[3] == 0x04 && f[5] == 0x5C && f[6] != 0 },
-                               timeoutMs: 60000, isInitial: false)
-        try sendRequest([0x5A, 0xA5, 0x20, 0x3E, 0x04, 0x5C, 0x00] + secret, p)
-        progress("配对请求已发送，请按车辆按键确认…")
-        let reply = try await awaitPending(p)
-        guard reply[6] == 1 else { throw NBError.notAuthenticated("车辆拒绝临时配对 status=\(reply[6])") }
+        // b131：对齐 NinebotDash 配对时序——车机需先进入配对就绪态才接受 0x5C。
+        // 原实现只发一次 0x5C 然后干等 60 秒，车机当时未就绪就必然超时失败。
+        // 现在循环重发 0x5C（secret 全程不变，计数器递增），直到车机回 status=1。
+        var reply: [UInt8]? = nil
+        var lastErr = ""
+        let deadline = Date().addingTimeInterval(60)
+        while reply == nil, Date() < deadline {
+            let p = try newPending(predicate: { f in f.count >= 7 && f[3] == 0x04 && f[5] == 0x5C },
+                                   timeoutMs: 3000, isInitial: false)
+            do {
+                try sendRequest([0x5A, 0xA5, 0x20, 0x3E, 0x04, 0x5C, 0x00] + secret, p)
+                progress("配对请求已发送，请按车辆按键确认…")
+                let r = try await awaitPending(p)
+                if r[6] == 1 {
+                    reply = r
+                } else {
+                    lastErr = "车辆拒绝临时配对 status=\(r[6])"
+                    log("车机尚未确认（status=\(r[6])），1.2 秒后重发 0x5C")
+                }
+            } catch {
+                lastErr = error.localizedDescription
+                log("0x5C 无应答（\(lastErr)），1.2 秒后重发")
+            }
+            if reply == nil { try await Task.sleep(nanoseconds: 1_200_000_000) }
+        }
+        guard reply != nil else {
+            throw NBError.notAuthenticated("配对超时：60 秒内车机未确认配对（未按按键，或车机未进入配对状态）：\(lastErr)")
+        }
         try enc.establish(password16: key16, auth16: id.authParam)
         try await authenticate()
         self.key16 = key16
@@ -303,8 +370,10 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         statusText = "自动重连中"
         log("冷启动自动恢复：检测到密钥库有 \(NBKeyStore.entries().count) 台车机密钥，尝试连接车机")
         if transport.lastDeviceIdentifier == nil || !transport.reconnectToRemembered() {
-            log("冷启动自动恢复：记住的设备不可用，按车机名扫描")
-            transport.connect(name: deviceName)
+            // b131：不按写死的车机名过滤——扫描九号族设备（已知前缀或厂商广播可识别），
+            // 连上后按真实广播名重建加密上下文。
+            log("冷启动自动恢复：记住的设备不可用，按九号族特征扫描")
+            transport.connect(name: nil)
         }
         await tryIdentifyWhenReady()
         guard transport.isReady, let id = identity, id.savedKey else {
@@ -337,6 +406,19 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
             try? await Task.sleep(nanoseconds: 250_000_000)
         }
         guard transport.isReady else { statusText = "GATT 通道未就绪"; return }
+        // b131：连接就绪后按真实广播名重建加密上下文——PRE_COMM 初始掩码的密钥材料就是广播名，
+        // 用写死的车机名会让掩码必错（换车型必失败）。
+        if let advName = transport.advertisedName, !advName.isEmpty {
+            rebindDevice(name: advName)
+        }
+        // 打印厂商广播信息：协议版本 / 型号码 / SN 长度 / 通电状态——判断老协议车机的关键依据
+        if let info = transport.advertisedInfo {
+            log("厂商广播：协议版本 v\(info.protocolVersion)"
+                + (info.modelCodeText.map { " · 型号 \($0)" } ?? "")
+                + (info.snLength.map { " · 广播SN \($0) 字节" } ?? "")
+                + (info.powerConnected ? " · 已通电" : "")
+                + (info.supportsLocalHandshake ? "" : " · 警告：未声明支持 0x5B/0x5C/0x5D 握手"))
+        }
         log("通知已启用，开始 Encryption2 身份读取")
         do {
             _ = try await precomm()

@@ -60,6 +60,10 @@ final class CoreBluetoothTransport: NSObject {
     private var discovered: [UUID: CBPeripheral] = [:]
     /// 已记录过广播摘要的车机 id（防刷屏；每次开扫清空）。
     private var loggedAdvDevices: Set<UUID> = []
+    /// b131：扫描期缓存的广播名与厂商广播信息。
+    /// 广播名是 PRE_COMM 初始掩码的密钥材料——必须用真实广播 LocalName，而非写死的车机名。
+    private var advNames: [UUID: String] = [:]
+    private var advInfos: [UUID: NBAdvInfo] = [:]
     /// TX 写入诊断开关：仅凭证探测期开启，避免常规轮询每 0.1s 刷屏。
     var txDiagnostics = false
     /// v1.1.6：canSendWriteWithoutResponse=false 时 iOS 会静默丢弃 writeWithoutResponse。
@@ -105,6 +109,20 @@ final class CoreBluetoothTransport: NSObject {
     /// 当前已连接车机的标识，供凭证自动发现用（GATT 名 = 14B SN）。
     var connectedDeviceName: String? { peripheral?.name }
     var connectedIdentifier: UUID? { peripheral?.identifier }
+
+    /// b131：已连接车机的真实广播名（LocalName 优先，回退 GATT 缓存名）。
+    /// 掩码密钥材料必须用这个值——换车型时写死的名字会让 PRE_COMM 必败。
+    var advertisedName: String? {
+        guard let p = peripheral else { return nil }
+        if let n = advNames[p.identifier], !n.isEmpty { return n }
+        return p.name
+    }
+
+    /// b131：已连接车机的厂商广播信息（协议版本/型号码/SN 长度/通电状态）
+    var advertisedInfo: NBAdvInfo? {
+        guard let p = peripheral else { return nil }
+        return advInfos[p.identifier]
+    }
 
     func connect(name: String? = nil) {
         targetName = name
@@ -318,7 +336,7 @@ final class CoreBluetoothTransport: NSObject {
             return
         }
         let connected = central.retrieveConnectedPeripherals(withServices: Services)
-        if let match = connected.first(where: { nameMatches($0.name) }) {
+        if let match = connected.first(where: { matchTarget(name: $0.name, id: $0.identifier) }) {
             connect(to: match)
             return
         }
@@ -342,9 +360,18 @@ final class CoreBluetoothTransport: NSObject {
     }
 
     private func nameMatches(_ name: String?) -> Bool {
-        guard let target = targetName else { return true }
+        guard let target = targetName, !target.isEmpty else { return true }
         guard let name else { return false }
         return name == target || name.hasPrefix(target)
+    }
+
+    /// b131：目标匹配——指定了目标名就按名匹配；未指定（冷启动自动恢复）时只接受
+    /// 九号族设备（已知车型前缀 或 厂商广播可识别），避免连上无关 BLE 设备。
+    private func matchTarget(name: String?, id: UUID) -> Bool {
+        guard let target = targetName, !target.isEmpty else {
+            return isNinebotName(name) || advInfos[id] != nil
+        }
+        return nameMatches(name)
     }
 
     private func connect(to p: CBPeripheral) {
@@ -380,6 +407,21 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
         // peripheral.name 可能在广告解析前为 nil，回退到广播里的 LocalName
         let name = peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
 
+        // b131：缓存真实广播名与厂商广播信息。
+        // 广播名 = PRE_COMM 初始掩码的密钥材料；厂商广播 = 协议版本/型号码/SN 长度/通电状态。
+        if let n = advertisementData[CBAdvertisementDataLocalNameKey] as? String, !n.isEmpty {
+            advNames[peripheral.identifier] = n
+        } else if let n = peripheral.name, !n.isEmpty {
+            advNames[peripheral.identifier] = n
+        }
+        var advInfo: NBAdvInfo?
+        if let mfg = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data {
+            advInfo = NBAdvInfo.parse(mfg)
+            if let advInfo { advInfos[peripheral.identifier] = advInfo }
+        }
+        // 九号族判定：已知车型前缀 或 厂商广播可解析（老车型不在前缀表里，靠广播识别）
+        let isNinebotFamily = isNinebotName(name) || advInfo?.modelCode != nil
+
         // 车机广播记录：每台只记一次，供判断仪表休眠/唤醒状态（广播里的 service/manufacturer data 会变）
         let looksLikeVehicle = (name?.hasPrefix("0WDAB") == true)
             || (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.contains(
@@ -405,15 +447,16 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
         }
 
         if pickerMode {
-            // 九号专用模式：只上报命中已知车型前缀的设备（对齐网页 namePrefix filters）。
+            // 九号专用模式：只上报命中已知车型前缀 **或** 厂商广播可识别的设备
+            // （机械式二代等老车型不在前缀白名单里，靠厂商广播的型号码识别）。
             // 全量模式：所有 BLE 广播设备都上报。
-            if pickerNinebotOnly && !isNinebotName(name) { return }
+            if pickerNinebotOnly && !isNinebotFamily { return }
             discovered[peripheral.identifier] = peripheral
             onDeviceDiscovered?(DiscoveredDevice(id: peripheral.identifier,
                                                  name: name ?? "", rssi: RSSI.intValue))
             return
         }
-        guard nameMatches(name) else { return }
+        guard matchTarget(name: name, id: peripheral.identifier) else { return }
         connect(to: peripheral)
     }
 
@@ -448,9 +491,17 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
             delegate?.transport(self, didFail: error ?? NSError(domain: "BLE", code: -2))
             return
         }
-        for service in services where service.uuid == NinebotNUSConstants.serviceUUID {
-            peripheral.discoverCharacteristics(
-                [NinebotNUSConstants.writeUUID, NinebotNUSConstants.notifyUUID], for: service)
+        for service in services {
+            if service.uuid == NinebotNUSConstants.serviceUUID {
+                peripheral.discoverCharacteristics(
+                    [NinebotNUSConstants.writeUUID, NinebotNUSConstants.notifyUUID], for: service)
+            } else if service.uuid == NinebotNUSConstants.ninebotServiceUUID {
+                // b131：九号定制档位——通知特征 6e400004 优先，0x400003 作为兼容兜底
+                peripheral.discoverCharacteristics(
+                    [NinebotNUSConstants.ninebotWriteUUID,
+                     NinebotNUSConstants.ninebotNotifyUUID,
+                     NinebotNUSConstants.ninebotNotifyLegacyUUID], for: service)
+            }
         }
     }
 
@@ -459,14 +510,25 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
             delegate?.transport(self, didFail: error ?? NSError(domain: "BLE", code: -3))
             return
         }
+        var notifyCandidates: [CBCharacteristic] = []
         for c in chars {
             switch c.uuid {
-            case NinebotNUSConstants.writeUUID: writeCharacteristic = c
-            case NinebotNUSConstants.notifyUUID:
-                notifyCharacteristic = c
-                peripheral.setNotifyValue(true, for: c)
+            case NinebotNUSConstants.writeUUID, NinebotNUSConstants.ninebotWriteUUID:
+                writeCharacteristic = c
+            case NinebotNUSConstants.notifyUUID, NinebotNUSConstants.ninebotNotifyUUID,
+                 NinebotNUSConstants.ninebotNotifyLegacyUUID:
+                notifyCandidates.append(c)
             default: break
             }
+        }
+        // b131：优先订阅 6e400004（定制档位的真 notify），其次 Nordic UART 6e400003，
+        // 最后才用定制档位的 0x400003（它在部分固件上是 secondary write，订阅会失败）。
+        if let pick = notifyCandidates.first(where: { $0.uuid == NinebotNUSConstants.ninebotNotifyUUID })
+            ?? notifyCandidates.first(where: { $0.uuid == NinebotNUSConstants.notifyUUID })
+            ?? notifyCandidates.first(where: { $0.uuid == NinebotNUSConstants.ninebotNotifyLegacyUUID })
+            ?? notifyCandidates.first {
+            notifyCharacteristic = pick
+            peripheral.setNotifyValue(true, for: pick)
         }
         if isReady {
             rememberedPeripheralIdentifier = peripheral.identifier

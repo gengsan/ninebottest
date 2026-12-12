@@ -73,22 +73,47 @@ func nbHexDecode(_ hex: String) -> [UInt8]? {
     return out
 }
 
+/// 名材料策略（b131）
+/// PRE_COMM 初始掩码的密钥来源是「广播名」，但两个参考实现取名方式不同：
+/// - NinebotDebug（EVWD1337，本项目原实现）：取广播名**前** 16 字节
+/// - NinebotDash（zyfzsi）：取广播名**后** 16 字节（实车验证于 Gen2 车型如 MMAX90）
+/// 名字 ≤16 字符时两者等价（整名右补 0），名字更长时掩码不同 → 车机不应答 PRE_COMM。
+enum NBKeyVariant: String {
+    case suffix   // 后 16 字节（默认，NinebotDash）
+    case prefix   // 前 16 字节（NinebotDebug）
+}
+
 /// Encryption2 会话密码学（对齐 nbprotocol.js Encryption2.prototype.*）
 final class NBEncryption2 {
     let first16: [UInt8]
     let fallbackPassword: [UInt8]
-    let initialMask: [UInt8]
+    private(set) var initialMask: [UInt8] = []
+    private(set) var variant: NBKeyVariant = .suffix
     private(set) var sessionKey: [UInt8]?
     private(set) var authParameter: [UInt8]?
 
-    init(bluetoothName: String) {
+    init(bluetoothName: String, variant: NBKeyVariant = .suffix) {
         let a = Array(bluetoothName.utf8.map { $0 <= 0x7F ? UInt8($0) : UInt8(0x3F) })
         var f16 = [UInt8](repeating: 0, count: 16)
         for i in 0..<min(16, a.count) { f16[i] = a[i] }
         first16 = f16
         fallbackPassword = a.count > 16 ? Array(a[(a.count - 16)..<a.count]) : f16
-        let key = Array(nbSha1(f16 + NBConstants.apkConstant).prefix(16))
+        self.variant = variant
+        applyVariant()
+    }
+
+    /// 按名材料策略重算 PRE_COMM 初始掩码。
+    private func applyVariant() {
+        let material = variant == .prefix ? first16 : fallbackPassword
+        let key = Array(nbSha1(material + NBConstants.apkConstant).prefix(16))
         initialMask = nbAesEcbBlock(key: key, block: NBConstants.apkConstant)
+    }
+
+    /// 切换名材料策略（PRE_COMM 无应答时由会话层自动探测）。
+    func setVariant(_ v: NBKeyVariant) {
+        guard v != variant else { return }
+        variant = v
+        applyVariant()
     }
 
     func establish(password16: [UInt8], auth16: [UInt8]) throws {
