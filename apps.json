@@ -16,9 +16,9 @@
         {
           "version": "1.4.21",
           "build": 86,
-          "date": "2026-12-12T06:59:10Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-12T14:13:22Z",
+          "size": 7799174,
+          "sha256": "2252ade9919fe128f55dd4971d9e094cb868693fbdfb67b4179adf56adeeef05",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b86：移植 NinebotDash v1.6.7~v1.7.1 与 NinebotDebug v2.8.4 的新增功能与修复——①新增车机实时档位（DIS 0x01:0x09，实车验证于 Mz330；Dz110P Mk2 自动切换 C/F/x1/x2 标签）；②新增车机原厂只读点位：单程极速 0x24、单程均速 0x27、常规续航 0x25、单程时长 0xBA、车辆锁车态 0xB2、氮气 0x5E、车身温度 0x3E、控制器电压 0x47、KERS 0x7B、错误码/告警码/状态字 0x1B~0x1D；③仪表极速/均速/时长改为优先用车机真实值（此前为本地估算）；④新增续航口径切换（精准 0xAF 动态 / 常规 0x25 预估，两个寄存器都常读）；⑤仪表顶栏新增档位·氮气·锁车徽章；⑥0xFFFF 哨兵值过滤（避免显示 6553.5 km 之类）；⑦车型目录 36DC 对齐 FZ330。",
           "minOSVersion": "16.0"
