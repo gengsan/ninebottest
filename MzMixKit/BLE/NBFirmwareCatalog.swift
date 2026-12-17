@@ -24,6 +24,8 @@ enum NBFirmwareCatalog {
 
     static let profiles = ["MZMIX2024", "未测试固件", "MZ3 30", "Mmax2 110P", "MZ MIX 25"]
 
+    /// 新增两款来自 NinebotDebug v2.9.0 公开资产（作者 老杨不喝汤 / NinebotDebug），
+    /// SHA-256 已与官方 assets/README.md 逐字节核对；功率面板 v17 官方标注未经实车验证。
     static let items: [NBFirmwareMeta] = [
         .init(name: "DIS_WMDLB25FKA0960_v601_blueEncrypt.bin", sha256: "7b1fe3e991e46bd17ae0f5bfd817efcaa00b94a4c895b58752c1e3742321e6f5", size: 385024, label: "DIS 原厂 v601", board: "DIS"),
         .init(name: "DIS_WMDLB25FKA0960_v601_speed.bin", sha256: "896707acff852ba2c8902ad6c9b424690130e72b3b2f5094ea0f0b3939b99973", size: 385024, label: "DIS 速度解锁固件", board: "DIS"),
