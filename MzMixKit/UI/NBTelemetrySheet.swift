@@ -599,6 +599,12 @@ struct NBTelemetrySheet: View {
                 if assets.hasTft {
                     Text("TFT：\(assets.tft.map { NBFirmwareCatalog.find($0)?.label ?? $0 } ?? "—")").font(.caption2).foregroundStyle(.gray)
                 }
+                if let lighting = assets.lighting {
+                    Text("灯效：\(NBFirmwareCatalog.find(lighting)?.label ?? lighting)").font(.caption2).foregroundStyle(.gray)
+                }
+                if let panel = assets.powerPanel {
+                    Text("面板：\(NBFirmwareCatalog.find(panel)?.label ?? panel)").font(.caption2).foregroundStyle(.orange)
+                }
             }
         }
         .padding(12)
@@ -610,7 +616,7 @@ struct NBTelemetrySheet: View {
     private var otaCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("操作列表 · 固件写入").font(.subheadline.weight(.semibold))
-            Text("选择固件（已内置 13 款 · 离线可用 · SHA256 校验 · 双重确认后写入）").font(.caption2).foregroundStyle(.gray)
+            Text("选择固件（已内置 15 款 · 离线可用 · SHA256 校验 · 双重确认后写入）").font(.caption2).foregroundStyle(.gray)
             Picker("固件", selection: $selectedFwName) {
                 Text("— 请选择 —").tag("")
                 ForEach(NBFirmwareCatalog.items, id: \.name) { fw in

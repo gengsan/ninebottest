@@ -18,7 +18,7 @@ struct NBFirmwareMeta {
 }
 
 enum NBFirmwareCatalog {
-    /// 固件下载基址（在线按需下载，不打包进 IPA；13 个共 6.5MB）
+    /// 固件下载基址（在线按需下载 + IPA 内置兜底；现 15 个）
     static let baseURL = "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/fw/"
     static let shareCode = "BOOXESOP6L"
 
@@ -31,6 +31,7 @@ enum NBFirmwareCatalog {
         .init(name: "DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin", sha256: "9374be930b5c176270a3c2e0001a9fbfe8b1ac5095c890a1db170822beaf23e5", size: 385024, label: "DIS 原厂 + 时间电压 V2 (0x33)", board: "DIS"),
         .init(name: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v1_blueEncrypt.bin", sha256: "aa3f4c55aab061a9b5f76fc685369572c4e5a19d352325501c93997c66763260", size: 385024, label: "DIS 显示解锁 + 时间电压 V1 (0xB1)", board: "DIS"),
         .init(name: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v2_index33_blueEncrypt.bin", sha256: "eefcb3c7a4a13f295e041a79b0ff09ac0cc434e37a0f8db7102446c5ae1c74dc", size: 385024, label: "DIS 显示解锁 + 时间电压 V2 (0x33)", board: "DIS"),
+        .init(name: "DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin", sha256: "17aa57aea3f6c1460d5287d249ea969ec3fc9bc8e2cbdb861e5659959077669a", size: 392968, label: "DIS 灯效 v14 + 设置（彩虹/爆闪 1–10Hz）", board: "DIS"),
         .init(name: "MZ3_30_original.bin", sha256: "05ce8df3d7e987291254e627da1e5dcac31f27fdbb03bb125ce5d23c099cd1ac", size: 418104, label: "MZ3 30 v2.37.8412 原厂", board: "DIS"),
         .init(name: "MZ3_30_speed.bin", sha256: "120cae28f60ea52fcf0f595800867916f84127822aebfc741eb09438649a6d24", size: 418104, label: "MZ3 30 v2.37.8412 解速（第三方）", board: "DIS"),
         .init(name: "MMAX2_110P_stock.bin", sha256: "412b037f2ddc043316cfb90625535be7cca685c630ff4b65d0d29f38c536d28c", size: 431312, label: "Mmax2 110P v6.4.1 原厂", board: "DIS"),
@@ -38,6 +39,7 @@ enum NBFirmwareCatalog {
         .init(name: "MZMIX25_stock.bin", sha256: "10c06f9fb2fafeeefa9d6b5b5f2a23a571afa5b0392d961de9343c7299b835fe", size: 412736, label: "MZ MIX 25 v3.1.5 原厂", board: "DIS"),
         .init(name: "MZMIX25_speed.bin", sha256: "c0023c8fbddc0ad9cc258203511becc8228633adf437f8a322c0b1369bc519bc", size: 412736, label: "MZ MIX 25 v3.1.5 解速（第三方）", board: "DIS"),
         .init(name: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin", sha256: "6610f143cc2c11b0ede7815db923e775f0751aea42653995b7eb063c02583bfa", size: 1791280, label: "TFT 彩屏 v341 原厂", board: "TFT"),
+        .init(name: "TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin", sha256: "5d0d1864988425474c3e712601915f7e7b07e0c43cdfce8267c58a31862a8310", size: 1796400, label: "TFT 电压/电流/功率面板 v17（未实车验证）", board: "TFT"),
     ]
 
     static func find(_ name: String) -> NBFirmwareMeta? { items.first { $0.name == name } }
@@ -65,6 +67,8 @@ enum NBFirmwareCatalog {
         var voltageStock: String?
         var voltageUnlock: String?
         var tft: String?
+        var lighting: String?
+        var powerPanel: String?
         var hasTft: Bool = false
     }
 
@@ -76,14 +80,18 @@ enum NBFirmwareCatalog {
                 speed: "DIS_WMDLB25FKA0960_v601_speed.bin",
                 voltageStock: "DIS_WMDLB25FKA0960_v601_time_voltage_v1_blueEncrypt.bin",
                 voltageUnlock: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v1_blueEncrypt.bin",
-                tft: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin", hasTft: true)
+                tft: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin",
+                lighting: "DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin",
+                powerPanel: "TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin", hasTft: true)
         case "未测试固件":
             return Assets(
                 stock: "DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin",
                 speed: "DIS_WMDLB25FKA0960_v601_speed.bin",
                 voltageStock: "DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin",
                 voltageUnlock: "DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v2_index33_blueEncrypt.bin",
-                tft: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin", hasTft: true)
+                tft: "TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin",
+                lighting: "DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin",
+                powerPanel: "TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin", hasTft: true)
         case "MZ3 30":
             return Assets(stock: "MZ3_30_original.bin", speed: "MZ3_30_speed.bin")
         case "Mmax2 110P":
