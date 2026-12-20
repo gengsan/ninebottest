@@ -16,9 +16,9 @@
         {
           "version": "1.4.23",
           "build": 88,
-          "date": "2026-12-12T06:59:10Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-20T23:48:57Z",
+          "size": 12198360,
+          "sha256": "257723ecc0e2d22029239253f92e5946cc934758f9bd47b1b45f3a21861bc9f5",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b88：① 固件换代——入库 NinebotDebug v2.9.1 配套组合：DIS 灯效 v14 R4（77c36de5…，支持车辆设置菜单）＋ TFT 实用菜单 v19.4（f18b363b…，须配套刷写、实车通讯未验证），MZMIX2024 推荐按钮指向新版，旧版保留供回退；② 移植 NinebotDash v1.7.2 #136 反饿死修复——连续刷新改轮转游标调度，避免 5~7Hz 慢链路上前置点位持续到期饿死功率/电量（mock 验证：旧法 power=0 次、新法 10 次）。固件目录 15→17。",
           "minOSVersion": "16.0"
