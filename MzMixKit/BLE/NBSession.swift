@@ -44,6 +44,9 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     // 连续刷新状态（b91/b114）
     private var contTimer: Timer?
     private var lastMap: [String: Date] = [:]
+    // b88（移植 Dash v1.7.2 #136）：轮转游标防慢链路饿死（等效 mock：旧法 power=0 次，新法 power=10 次）
+    // 注意：不能加「关键字段超时插队」——那会让靠前的守卫字段反过来饿死其他点位。
+    private var contCursor = 0
     private var errStreak = 0
     private var contHits = 0
     private var tireMiss = 0
@@ -649,6 +652,7 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         guard authenticated, !contOn else { return }
         contOn = true
         lastMap = [:]
+        contCursor = 0
         errStreak = 0
         contHits = 0
         tireMiss = 0
@@ -729,11 +733,17 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
     private func contTick() {
         guard contOn, authenticated, pending == nil else { return }
         let now = Date()
+        let specs = NBProtocol.telemetrySpecs
         var pick: NBProtocol.TelemetrySpec?
-        for s in NBProtocol.telemetrySpecs {
+        // b88 #136：轮转游标——从上次选中位置之后开始扫，而非恒定 index 0。
+        // 慢链路上若恒从 index 0 扫，前置字段持续到期会饿死后面的功率/电量。
+        for i in 0..<specs.count {
+            let idx = (contCursor + i) % specs.count
+            let s = specs[idx]
             let key = "\(s.board):\(s.register)"
             if now.timeIntervalSince(lastMap[key] ?? .distantPast) * 1000 >= Double(s.periodMs) {
                 pick = s
+                contCursor = (idx + 1) % specs.count
                 break
             }
         }

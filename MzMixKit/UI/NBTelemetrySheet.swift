@@ -604,6 +604,7 @@ struct NBTelemetrySheet: View {
                 }
                 if let panel = assets.powerPanel {
                     Text("面板：\(NBFirmwareCatalog.find(panel)?.label ?? panel)").font(.caption2).foregroundStyle(.orange)
+                    Text("⚠ v19.4 面板须与 v14 R4 灯效配套刷写；实车通讯未验证").font(.caption2).foregroundStyle(.orange)
                 }
             }
         }
@@ -616,7 +617,7 @@ struct NBTelemetrySheet: View {
     private var otaCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("操作列表 · 固件写入").font(.subheadline.weight(.semibold))
-            Text("选择固件（已内置 15 款 · 离线可用 · SHA256 校验 · 双重确认后写入）").font(.caption2).foregroundStyle(.gray)
+            Text("选择固件（已内置 17 款 · 离线可用 · SHA256 校验 · 双重确认后写入）").font(.caption2).foregroundStyle(.gray)
             Picker("固件", selection: $selectedFwName) {
                 Text("— 请选择 —").tag("")
                 ForEach(NBFirmwareCatalog.items, id: \.name) { fw in

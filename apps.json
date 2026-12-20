@@ -14,13 +14,13 @@
       "iconURL": "https://raw.githubusercontent.com/gengsan/ninebottest/main/icon.png",
       "versions": [
         {
-          "version": "1.4.22",
-          "build": 87,
-          "date": "2026-12-17T10:36:05Z",
-          "size": 9990579,
-          "sha256": "c6600f461f903744b2213644be2a2be03e87b772f2157dde6ada4de4d3c3aa60",
+          "version": "1.4.23",
+          "build": 88,
+          "date": "2026-12-12T06:59:10Z",
+          "size": 0,
+          "sha256": "PLACEHOLDER",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
-          "localizedDescription": "b87：新增两款 NinebotDebug v2.9.0 公开固件入库——① MZMIX2024 灯效 v14 + 设置（DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin，392968B，SHA256 17aa57ae…，彩虹模式/行车灯全局交替色/P档·行车灯·动力触发 1–10Hz 爆闪，固件作者老杨不喝汤）；② TFT v341 电压/电流/功率面板 v17（TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin，1796400B，SHA256 5d0d1864…，官方标注未做冷启动/实车通信/真实电流精度验证）。双端固件目录 13→15，网页端新增两个专属写入按钮，IPA 通用固件选择器自动列出。",
+          "localizedDescription": "b88：① 固件换代——入库 NinebotDebug v2.9.1 配套组合：DIS 灯效 v14 R4（77c36de5…，支持车辆设置菜单）＋ TFT 实用菜单 v19.4（f18b363b…，须配套刷写、实车通讯未验证），MZMIX2024 推荐按钮指向新版，旧版保留供回退；② 移植 NinebotDash v1.7.2 #136 反饿死修复——连续刷新改轮转游标调度，避免 5~7Hz 慢链路上前置点位持续到期饿死功率/电量（mock 验证：旧法 power=0 次、新法 10 次）。固件目录 15→17。",
           "minOSVersion": "16.0"
         },
         {
