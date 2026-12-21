@@ -23,8 +23,15 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-      - name: Probe
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+      - name: Build
         run: |
-          echo "SHELL PROBE"
-          ls -la
-          xcodebuild -version
+          xcodebuild -project MzMixKitShell.xcodeproj \
+            -scheme MzMixKitShell -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER="" build
