@@ -93,13 +93,18 @@ check('file URL 加载 index', /loadFileURL/.test(webview) && /allowingReadAcces
 check('allowFileAccessFromFileURLs', /allowFileAccessFromFileURLs/.test(webview));
 
 console.log('--- 5. 热更新机制 ---');
-check('manifest 地址可配', /manifestURL/.test(hotupd) && /manifest\.json/.test(hotupd));
+check('manifest 地址可配', /manifestURL/.test(hotupd) && /web-manifest\.json/.test(hotupd));
 check('基线复制到 Documents', /copyItem\(at: bundled, to: docsWeb\)/.test(hotupd));
 check('Documents/web 运行时目录', /appendingPathComponent\("web"/.test(hotupd));
 check('版本比较逻辑', /isNewer/.test(hotupd) && /func isNewer/.test(hotupd));
-check('zip 覆盖更新', /replaceItemAt/.test(hotupd));
+check('逐文件下载更新（无 zip）', /files: \[String: String\]/.test(hotupd) && /DispatchGroup/.test(hotupd));
+check('无 Process/unzip 调用（iOS 不可用）', !/Process\(\)/.test(hotupd) && !/\/usr\/bin\/unzip/.test(hotupd) && !/p\.run\(\)/.test(hotupd));
+check('失败整体放弃保旧版', /if failed \{ completion\(false\)/.test(hotupd));
+check('目录穿越防护', /replacingOccurrences\(of: "\.\."/.test(hotupd));
+check('整体替换', /replaceItemAt/.test(hotupd));
 check('热更新检查在加载后', /checkUpdate/.test(webview));
 check('版本文件隔离', /versionFile/.test(hotupd));
+check('manifest 模板文件存在', fs.existsSync(path.join(W, 'web-manifest.json')));
 
 console.log('--- 6. 全量功能声明 ---');
 for (const f of ['配对', '遥测', 'OTA', 'BMS', '限速', '连续刷新', '密钥库', '17 款', '主题引擎']) {

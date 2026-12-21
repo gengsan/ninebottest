@@ -23,10 +23,29 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+
       - name: Install XcodeGen
         run: brew install xcodegen
+
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
+
+      - name: Select Xcode
+        run: |
+          for app in /Applications/Xcode.app /Applications/Xcode_16.4.app /Applications/Xcode_16.3.app; do
+            if [ -d "$app" ]; then sudo xcode-select -s "$app" 2>/dev/null && break; fi
+          done
+          xcodebuild -version
+
+      - name: Stamp build number
+        run: |
+          set -euo pipefail
+          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' MzMixKitShell/Info.plist)
+          FEED_BUILD=$(python3 -c "import json; print(json.load(open('shell-apps.json'))['apps'][0]['versions'][0].get('build', 0))")
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${FEED_BUILD}" MzMixKitShell/Info.plist
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "FEED_BUILD=$FEED_BUILD" >> "$GITHUB_ENV"
+
       - name: Build
         run: |
           xcodebuild -project MzMixKitShell.xcodeproj \
@@ -35,3 +54,52 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER="" build
+
+      - name: Pack IPA
+        run: |
+          set -euo pipefail
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
+          test -n "$APP"
+          test -f "$APP/webroot/index.html" || { echo "ERROR: webroot/index.html missing"; exit 1; }
+          test -f "$APP/webroot/webble-polyfill.js" || { echo "ERROR: polyfill missing"; exit 1; }
+          test -f "$APP/webroot/vendor/crypto-js.min.js" || { echo "ERROR: crypto-js missing"; exit 1; }
+          EXP=$(find MzMixKitShell/webroot/fw -maxdepth 1 -name '*.bin' | wc -l | tr -d ' ')
+          GOT=$(find "$APP/webroot/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
+          echo "embedded firmware: $GOT (expected $EXP)"
+          [ "$EXP" -ge 1 ] && [ "$GOT" -eq "$EXP" ] || { echo "ERROR: firmware mismatch"; exit 1; }
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa && zip -qry ../MzMixKitShell-unsigned.ipa Payload && cd ../..
+          shasum -a 256 build/MzMixKitShell-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MzMixKitShell-unsigned-ipa
+          path: Shell/build/MzMixKitShell-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish feed
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          cp build/MzMixKitShell-unsigned.ipa ../dist/MzMixKitShell-unsigned.ipa
+          SIZE=$(stat -f%z ../dist/MzMixKitShell-unsigned.ipa)
+          SHA=$(shasum -a 256 ../dist/MzMixKitShell-unsigned.ipa | awk '{print $1}')
+          DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 -c "import json,os; p='shell-apps.json'; d=json.load(open(p,encoding='utf-8')); v=d['apps'][0]['versions'][0]; v.update(version=os.environ['APP_VERSION'], build=int(os.environ['FEED_BUILD']), size=int('$SIZE'), date='$DATE_ISO', sha256='$SHA', downloadURL='https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa'); json.dump(d,open(p,'w',encoding='utf-8'),ensure_ascii=False,indent=2); print('feed',v['version'],v['build'])"
+
+      - name: Commit feed
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          cd ..
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/MzMixKitShell-unsigned.ipa Shell/shell-apps.json
+          if git diff --cached --quiet; then echo "No feed changes"; else
+            git commit -m "chore: publish Shell IPA [skip ci]"
+            git push origin HEAD:main
+          fi

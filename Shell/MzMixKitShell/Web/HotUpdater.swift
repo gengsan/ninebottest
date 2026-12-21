@@ -5,8 +5,9 @@ import Foundation
 /// 有新版本则下载 zip 覆盖。WebView 始终加载 Documents/web/index.html。
 final class HotUpdater {
 
-    /// 远端 manifest 地址。发布网页时只需更新这个地址下的 manifest.json + web.zip。
-    static let manifestURL = "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host/share/manifest.json"
+    /// 远端 manifest 地址。发布网页时只需更新这个 JSON（列出各文件下载直链）。
+    /// 用 GitHub raw（与 IPA 下载同仓库、可达性已验证）；ghfast 代理国内可达。
+    static let manifestURL = "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-manifest.json"
 
     private let fm = FileManager.default
     var docsWeb: URL {
@@ -41,6 +42,8 @@ final class HotUpdater {
     }
 
     /// 异步检查更新。completion 传是否有新版本（调用方可决定是否 reload）。
+    /// manifest 格式：{"version":"1.1.0","files":{"index.html":"<url>","nbdebug.js":"<url>",...}}
+    /// 逐文件下载到 staging，全部成功后整体替换 documents/web。不用 zip（iOS 无 Process/unzip）。
     func checkUpdate(completion: @escaping (Bool) -> Void) {
         guard let url = URL(string: Self.manifestURL) else { completion(false); return }
         URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
@@ -48,13 +51,10 @@ final class HotUpdater {
                   let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let remote = manifest["version"] as? String,
                   self.isNewer(remote, than: self.localVersion),
-                  let zipURL = manifest["zip"] as? String,
-                  let zu = URL(string: zipURL) else { completion(false); return }
-            URLSession.shared.dataTask(with: zu) { zipData, _, _ in
-                guard let zipData else { completion(false); return }
-                let ok = self.apply(zip: zipData, version: remote)
-                completion(ok)
-            }.resume()
+                  let files = manifest["files"] as? [String: String], !files.isEmpty else {
+                completion(false); return
+            }
+            self.apply(files: files, version: remote, completion: completion)
         }.resume()
     }
 
@@ -71,26 +71,55 @@ final class HotUpdater {
         return false
     }
 
-    /// 解压 zip 覆盖 Documents/web（保留 .version）。
-    private func apply(zip: Data, version: String) -> Bool {
-        let tmp = fm.temporaryDirectory.appendingPathComponent("web-\(UUID().uuidString).zip")
-        do {
-            try zip.write(to: tmp)
-            // 用系统 unzip（通过 Process）——沙盒内可用；解压到临时目录后整体替换。
-            let staging = fm.temporaryDirectory.appendingPathComponent("webstage-\(UUID().uuidString)", isDirectory: true)
-            try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-            p.arguments = ["-q", tmp.path, "-d", staging.path]
-            try p.run(); p.waitUntilExit()
-            guard p.terminationStatus == 0 else { return false }
-            let old = docsWeb
-            try fm.replaceItemAt(old, withItemAt: staging)
-            try version.write(to: versionFile, atomically: true, encoding: .utf8)
-            return true
-        } catch {
-            NSLog("[HotUpdater] apply failed: \(error)")
-            return false
+    /// 逐文件下载到 staging，成功后整体替换 Documents/web。
+    /// 用 DispatchGroup 并发下载所有文件，任一失败则整体放弃（保持旧版本可用）。
+    private func apply(files: [String: String], version: String, completion: @escaping (Bool) -> Void) {
+        let staging = fm.temporaryDirectory.appendingPathComponent("webstage-\(UUID().uuidString)", isDirectory: true)
+        try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var failed = false
+
+        for (name, urlString) in files {
+            guard let u = URL(string: urlString) else { continue }
+            group.enter()
+            URLSession.shared.dataTask(with: u) { data, _, err in
+                defer { group.leave() }
+                guard err == nil, let data, !data.isEmpty else {
+                    lock.lock(); failed = true; lock.unlock()
+                    return
+                }
+                // 防目录穿越：只接受简单文件名（可含 vendor/ 等子目录，但不含 ..）
+                let safe = name.replacingOccurrences(of: "..", with: "")
+                let dest = staging.appendingPathComponent(safe)
+                try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: dest)
+            }.resume()
+        }
+
+        group.notify(queue: .global()) { [weak self] in
+            guard let self else { completion(false); return }
+            if failed { completion(false); return }
+            do {
+                // 用 staging 里的内容补齐未变更文件（从旧 docsWeb 复制），再整体替换。
+                for name in ["index.html", "style.css", "nbprotocol.js", "ndash-themes.js", "install-latest.js", "webble-polyfill.js"] {
+                    let dst = staging.appendingPathComponent(name)
+                    if !fm.fileExists(atPath: dst.path) {
+                        let src = self.docsWeb.appendingPathComponent(name)
+                        if fm.fileExists(atPath: src.path) { try fm.copyItem(at: src, to: dst) }
+                    }
+                }
+                try version.write(to: staging.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
+                if fm.fileExists(atPath: self.docsWeb.path) {
+                    try fm.replaceItemAt(self.docsWeb, withItemAt: staging)
+                } else {
+                    try fm.moveItem(at: staging, to: self.docsWeb)
+                }
+                completion(true)
+            } catch {
+                NSLog("[HotUpdater] apply failed: \(error)")
+                completion(false)
+            }
         }
     }
 }

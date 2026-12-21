@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0",
+  "note": "网页热更新清单。发布新版时：把变更文件上传到 Shell/web-dist/，在此列出 {文件名: 下载直链}，递增 version。Shell 启动后自动拉取并覆盖 Documents/web。",
+  "files": {
+    "index.html": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/index.html",
+    "app.js": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/app.js",
+    "nbdebug.js": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/nbdebug.js",
+    "nbprotocol.js": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/nbprotocol.js",
+    "ndash-themes.js": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/ndash-themes.js",
+    "style.css": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-dist/style.css"
+  }
+}
