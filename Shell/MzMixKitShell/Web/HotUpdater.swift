@@ -66,6 +66,14 @@ final class HotUpdater {
     private var pollTimer: Timer?
     private var isSyncing = false
 
+    // MARK: - 首屏网络判定（v1.1.2 黑屏修复）
+
+    /// NWPathMonitor 首次回调到达前 isOnline 默认 false。此前 WebShellView 在这段时间就发起
+    /// 加载 → 先加载离线缓存、等回调到达再 reload 远端 → 二次整页加载（黑屏明显变长）。
+    /// 这里记录首次判定结果并让调用方等待（带超时），首屏只加载一次。
+    private var initialPathResolved = false
+    private var initialPathWaiters: [(Bool) -> Void] = []
+
     init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
@@ -73,6 +81,12 @@ final class HotUpdater {
             let wasOnline = self.isOnline
             self.isOnline = online
             DispatchQueue.main.async {
+                if !self.initialPathResolved {
+                    self.initialPathResolved = true
+                    let ws = self.initialPathWaiters
+                    self.initialPathWaiters = []
+                    ws.forEach { $0(online) }
+                }
                 if online && !wasOnline {
                     NSLog("[HotUpdater] network restored -> reload online")
                     self.onShouldReload?(.online)
@@ -93,6 +107,25 @@ final class HotUpdater {
 
     /// 当前应使用的加载模式。
     var currentMode: LoadMode { isOnline ? .online : .offline }
+
+    /// 等待 NWPathMonitor 首次网络判定（最多 timeout 秒；超时按当前 isOnline 处理，通常为离线）。
+    /// 首屏据此一次性选择在线/离线加载，避免「本地缓存 → 远端」二次整页加载。
+    func waitForInitialPath(timeout: TimeInterval = 0.6, _ completion: @escaping (Bool) -> Void) {
+        if initialPathResolved || isOnline {
+            completion(isOnline)
+            return
+        }
+        var fired = false
+        let fire: (Bool) -> Void = { online in
+            guard !fired else { return }
+            fired = true
+            completion(online)
+        }
+        initialPathWaiters.append(fire)
+        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            fire(self?.isOnline ?? false)
+        }
+    }
 
     /// 构造 WKWebView 要加载的 URL。
     func indexURL(for mode: LoadMode) -> URL {
@@ -137,6 +170,24 @@ final class HotUpdater {
             }
         }
         return fm.fileExists(atPath: docsWeb.appendingPathComponent("index.html").path)
+    }
+
+    /// 保证基线复制串行执行：在线首屏放后台，离线加载前同步等待。
+    private let baselineQueue = DispatchQueue(label: "shell.web.baseline")
+
+    /// 后台准备离线基线（在线首屏不占主线程；首次安装/升级时整目录复制约 11MB webroot）。
+    func prepareBaselineAsync() {
+        baselineQueue.async { [weak self] in _ = self?.ensureBaseline() }
+    }
+
+    /// 确保离线基线就绪（离线加载前调用；若后台复制进行中会等待其完成）。
+    @discardableResult
+    func ensureBaselineReady() -> Bool {
+        if fm.fileExists(atPath: docsWeb.appendingPathComponent("index.html").path),
+           appliedBundleVersion == Self.bundleWebVersion {
+            return true
+        }
+        return baselineQueue.sync { self.ensureBaseline() }
     }
 
     // MARK: - 同步循环

@@ -13,11 +13,14 @@
     <key>CFBundleIdentifier</key>
     <string>com.gs.mzmixkitshell</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.1</string>
+	<string>1.1.2</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>UILaunchScreen</key>
-    <dict/>
+    <dict>
+        <key>UIColorName</key>
+        <string>LaunchBackground</string>
+    </dict>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>用于连接九号车机，免确认解锁并读取车速/电量/功率等遥测数据。</string>
     <key>NSBluetoothPeripheralUsageDescription</key>

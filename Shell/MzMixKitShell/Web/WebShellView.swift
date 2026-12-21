@@ -63,7 +63,8 @@ struct WebShellView: UIViewRepresentable {
         let onReady: () -> Void
         weak var webView: WKWebView?
         var bridge: NBBridge?
-        private var didLoad = false
+        private var didLoad = false       // 首次加载已发起（reload 的 guard）
+        private var didStartLoad = false  // load() 只调度一次（等待网络判定期间也算已调度）
         private var currentMode: HotUpdater.LoadMode = .offline
 
         init(updater: HotUpdater, onReady: @escaping () -> Void) {
@@ -99,25 +100,36 @@ struct WebShellView: UIViewRepresentable {
         }
 
         func load() {
-            guard let webView, !didLoad else { return }
-            didLoad = true
-            updater.ensureBaseline()
-            let mode = updater.currentMode
-            loadIn(mode: mode, webView: webView)
-            // 离线基线就绪后启动同步循环：发现新版则更新缓存并回调 reload。
-            updater.startSyncLoop()
+            guard let webView, !didStartLoad else { return }
+            didStartLoad = true
+            // v1.1.2 黑屏修复：先等 NWPathMonitor 首次判定（≤0.6s）再一次性加载。
+            // 之前在这 0.2~0.5s 内 currentMode 还是 offline → 先载本地缓存、判到联网后又 reload
+            // 远端，整页加载两次，黑屏/闪动明显。
+            updater.waitForInitialPath(timeout: 0.6) { [weak self, weak webView] online in
+                guard let self, let webView, !self.didLoad else { return }
+                self.didLoad = true
+                let mode: HotUpdater.LoadMode = online ? .online : .offline
+                self.loadIn(mode: mode, webView: webView)
+                if mode == .online { self.updater.prepareBaselineAsync() }
+                // 离线基线就绪后启动同步循环：发现新版则更新缓存并回调 reload。
+                self.updater.startSyncLoop()
+            }
         }
 
         private func loadIn(mode: HotUpdater.LoadMode, webView: WKWebView) {
             currentMode = mode
-            let url = updater.indexURL(for: mode)
             if updater.isFileURL(mode) {
+                // 离线加载前确保本地基线已就绪（首次安装/升级时后台可能仍在复制 webroot）。
+                updater.ensureBaselineReady()
+                let url = updater.indexURL(for: mode)
                 webView.loadFileURL(url, allowingReadAccessTo: updater.docsWeb)
-            } else {
-                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-                req.httpMethod = "GET"
-                webView.load(req)
+                NSLog("[Shell] load offline: \(url.absoluteString)")
+                return
             }
+            let url = updater.indexURL(for: mode)
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+            req.httpMethod = "GET"
+            webView.load(req)
             NSLog("[Shell] load \(mode.rawValue): \(url.absoluteString)")
         }
 

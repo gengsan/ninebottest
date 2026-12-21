@@ -166,5 +166,19 @@ check('polyfill 从 bundle 读取', /forResource: "webble-polyfill"/.test(webvie
 check('polyfill 覆盖式注入（压过壳内旧版）', /Object\.defineProperty\(global\.navigator, 'bluetooth'/.test(poly) && !/global\.__nbPolyfill\) return/.test(poly));
 check('bridge 在 polyfill 前注册', /contentController\.add\(context\.coordinator, name: "nbBridge"\)/.test(webview) && /addUserScript/.test(webview));
 
+console.log('--- 9. v1.1.2 启动黑屏修复 ---');
+const apiPush = read('api-push.js');
+check('首屏等待网络首次判定', /waitForInitialPath/.test(hotupd) && /waitForInitialPath/.test(webview));
+check('首次判定只解析一次', /initialPathResolved/.test(hotupd) && /initialPathWaiters/.test(hotupd));
+check('首屏只加载一次（防二次 reload）', /didStartLoad/.test(webview) && /self\.didLoad = true/.test(webview) && /waitForInitialPath\(timeout: 0\.6\)/.test(webview));
+check('在线首屏基线后台准备', /prepareBaselineAsync/.test(hotupd) && /baselineQueue/.test(hotupd) && /prepareBaselineAsync\(\)/.test(webview));
+check('离线加载前确保基线就绪', /ensureBaselineReady/.test(hotupd) && /ensureBaselineReady\(\)/.test(webview));
+check('启动遮罩 LaunchOverlay', /struct LaunchOverlay/.test(app) && /正在加载控制台网页/.test(app) && /if !pageReady/.test(app));
+check('didFinish 收起遮罩', /onReady\(\)/.test(webview) && /pageReady = true/.test(app) && /withAnimation/.test(app));
+check('遮罩 15 秒兜底', /deadline: \.now\(\) \+ 15/.test(app));
+check('启动画面底色 #0B0F19', /UILaunchScreen/.test(plist) && /<key>UIColorName<\/key>\s*<string>LaunchBackground<\/string>/.test(plist) && /LaunchBackground\.colorset/.test(apiPush));
+check('assets 根 Contents + 颜色集入推送清单', /Assets\.xcassets\/Contents\.json/.test(apiPush));
+check('版本 1.1.2 / build 6', /<string>1\.1\.2<\/string>/.test(plist) && /"version": "1\.1\.2"/.test(read('shell-apps.json')) && /"build": 6/.test(read('shell-apps.json')));
+
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
 process.exit(fail ? 1 : 0);
