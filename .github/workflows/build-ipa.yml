@@ -8,6 +8,8 @@ on:
       - '**.md'
       - 'apps.json'
       - 'dist/**'
+      - 'Shell/**'
+      - '.github/workflows/build-shell.yml'
   pull_request:
     branches: [main, master]
 
