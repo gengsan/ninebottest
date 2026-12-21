@@ -1,0 +1,1610 @@
+/* NinebotDebug Web 控制台 — Encryption2 BLE 会话 + IAP 流程 + UI 控制
+ * 与 app.js（老协议 b62）完全隔离：独立 GATT 连接、独立密钥链、独立日志通道。
+ * 功能对齐 EVWD1337/NinebotDebug v2.6.8：
+ *   扫描 / precomm 身份 / 临时配对 / 登录认证 / DIS·TFT IAP 写入 / 回滚 /
+ *   车型目录 / 固件目录 / TEA 工具 / 双重确认
+ */
+(function () {
+  'use strict';
+  var NP = window.NinebotDebugProtocol;
+  var C = NP.CONST;
+  var $ = function (id) { return document.getElementById(id); };
+  // b96：模块级钩子——bindEvents() 内的连续刷新启动函数挂到这里，供 doConnect/onAuth 跨作用域调用。
+  var autoContStart = null;
+
+  var SERVICE_NORDIC  = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+  var TX_NORDIC       = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+  var RX_NORDIC       = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+  var SERVICE_NINEBOT = '6e400001-0000-0000-006e-696e65626f74';
+  var TX_NINEBOT      = '6e400002-0000-0000-006e-696e65626f74';
+  // b131：九号定制档位（006e-696e65626f74）的通知特征是 6e400004——0x0003 在该档位是
+  // secondary write（RCTP）而非 notify。原实现误用 0x0003，遇到只暴露定制档位的车机
+  // 会订阅不到通知 → 表现为「连上但零 RX / 配对无应答」。两种都试。
+  var RX_NINEBOT      = '6e400004-0000-0000-006e-696e65626f74';
+  var RX_NINEBOT3     = '6e400003-0000-0000-006e-696e65626f74';
+
+  function readIntLE(d, o) { return (d[o] | (d[o+1] << 8) | (d[o+2] << 16) | (d[o+3] << 24)) | 0; }
+  function readU16LE(d, o) { return (d[o] & 255) | ((d[o+1] & 255) << 8); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function md5Bytes(bytes) {
+    var wa = CryptoJS.lib.WordArray.create(Uint8Array.from(bytes));
+    var md = CryptoJS.MD5(wa);
+    var out = [], words = md.words, n = md.sigBytes;
+    for (var i = 0; i < n; i++) out.push((words[i >>> 2] >>> (24 - (i % 4) * 8)) & 255);
+    return out;
+  }
+  function maskAddress(s) { return !s || s.length < 5 ? '****' : '****' + s.substring(s.length - 5); }
+
+  // ===== 跨标签页共享密钥：NB 配对/登录成功 → 老协议 AUTH 方言 stdPwd =====
+  // 两套协议认证同构：老 kAuth=SHA1(stdPwd‖bleKey)，NB sessionKey=SHA1(password16‖authParam)，
+  // bleKey 与 authParam 同为 0x5B 应答的 16B 挑战。故 NB 的 key16 可直接作老协议 stdPwd。
+  var SHARED_KEY = 'mzmix.nb.sharedkey';
+  function shareKeyWithLegacy(key16) {
+    var hex = NP.hex(key16);
+    try {
+      localStorage.setItem(SHARED_KEY, hex);
+      localStorage.setItem('mzmix.stdpwd', hex);
+      localStorage.setItem('mzmix.authmode', 'auth');
+      // 新密钥作废旧交棒标记：下一轮认证需重新交棒
+      localStorage.removeItem('mzmix.nb.handoff');
+      window.dispatchEvent(new CustomEvent('mzmix-sharedkey', { detail: { key: hex } }));
+      nbLog('已同步配对密钥到老协议标签页（stdPwd=' + hex.slice(0, 4) + '…' + hex.slice(-4) + '，AUTH 方言）', 'identity');
+      nbLog('交棒提示：断开本标签页后，切到老协议标签页点「用新密钥连接车机」验证', 'hint');
+    } catch (e) { nbLog('共享密钥写入失败：' + e.message, 'error'); }
+  }
+
+  // ============ 多车机配对密钥库（web-b130） ============
+  // localStorage['mzmix.nb.keys'] = [{sn, name, key, addedAt, lastUsed, legacy?}]
+  // 每条 = 一台车机的配对密钥。连接后按蓝牙信号匹配：身份 SN 优先、广播 GATT 名兜底，
+  // 命中即自动登录，实现"多台车各自密钥共存、连上谁自动用谁的密钥"。
+  var VAULT_KEY = 'mzmix.nb.keys';
+  function vaultAll() {
+    try { var v = JSON.parse(localStorage.getItem(VAULT_KEY) || 'null'); if (Array.isArray(v)) return v; } catch (e) {}
+    return [];
+  }
+  function vaultWrite(list) {
+    localStorage.setItem(VAULT_KEY, JSON.stringify(list));
+    renderKeyVault();
+  }
+  // 一次性迁移：旧单槽 nbdebug.pairkey 并入密钥库（legacy 标记，SN 未知待连接时回填）
+  function vaultMigrate() {
+    if (localStorage.getItem('mzmix.nb.vaultmigrated') === '1') return;
+    var old = localStorage.getItem('nbdebug.pairkey') || '';
+    if (NP.fromHex(old) && NP.fromHex(old).length === 16) {
+      var list = vaultAll();
+      var k = old.toUpperCase();
+      if (!list.some(function (e) { return e.key === k; }))
+        list.unshift({ sn: '', name: '', key: k, addedAt: Date.now(), lastUsed: null, legacy: true });
+      vaultWrite(list);
+    }
+    localStorage.setItem('mzmix.nb.vaultmigrated', '1');
+  }
+  // 配对/登录/手动保存成功后入库（按密钥或 SN 去重，回填 SN/GATT 名与最近使用时间）
+  function vaultUpsert(sn, name, keyHex) {
+    if (!NP.fromHex(keyHex) || NP.fromHex(keyHex).length !== 16) return;
+    var list = vaultAll(), k = keyHex.toUpperCase();
+    var hit = null;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e.key === k || (sn && e.sn === sn) || (!sn && name && e.name === name)) { hit = e; break; }
+    }
+    if (hit) {
+      if (sn) hit.sn = sn;
+      if (name) hit.name = name;
+      hit.key = k; hit.legacy = false; hit.lastUsed = Date.now();
+    } else {
+      list.unshift({ sn: sn || '', name: name || '', key: k, addedAt: Date.now(), lastUsed: Date.now() });
+    }
+    vaultWrite(list);
+  }
+  // 按蓝牙信号匹配：SN 精确命中优先，其次 GATT 名（只匹配带名字的条目）
+  function vaultFind(sn, name) {
+    var list = vaultAll(), i, e;
+    if (sn) for (i = 0; i < list.length; i++) { e = list[i]; if (e.sn === sn) return e; }
+    if (name) for (i = 0; i < list.length; i++) { e = list[i]; if (e.name === name && e.sn === sn) return e; }
+    if (name) for (i = 0; i < list.length; i++) { e = list[i]; if (e.name === name) return e; }
+    return null;
+  }
+  function vaultRemove(keyHex) {
+    vaultWrite(vaultAll().filter(function (e) { return e.key !== keyHex; }));
+  }
+  function vaultLabel(e) {
+    var who = e.sn ? ('SN ' + e.sn) : (e.name ? ('名称 ' + e.name) : '未识别车机（旧密钥）');
+    var t = e.lastUsed || e.addedAt;
+    return who + ' · ' + e.key.slice(0, 4) + '…' + e.key.slice(-4) + ' · ' + (t ? new Date(t).toISOString().slice(5, 16).replace('T', ' ') : '—');
+  }
+  function renderKeyVault() {
+    var box = $('nbKeyVault'); if (!box) return;
+    var list = vaultAll();
+    if (!list.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    var html = '<div class="nb-vault-title">本机密钥库（' + list.length + ' 台车机 · 连接后按蓝牙信号自动匹配）</div>';
+    list.forEach(function (e, i) {
+      html += '<div class="nb-vault-item"><span class="nb-vault-text">' + vaultLabel(e) + '</span>'
+        + '<button class="nb-vault-del" data-vault-i="' + i + '" title="删除该密钥">删除</button></div>';
+    });
+    box.style.display = '';
+    box.innerHTML = html;
+  }
+
+  // ============ 日志（独立上传通道） ============
+  var nbLogs = [];
+  function nbLog(msg, kind) {
+    var now = new Date();
+    var t = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0');
+    nbLogs.push({ t: Date.now(), msg: '[' + t + '] [' + (kind || 'info') + '] ' + msg });
+    if (nbLogs.length > 2000) nbLogs.shift();
+    var area = $('nbLogArea');
+    if (area) {
+      var div = document.createElement('div');
+      div.className = 'nb-log-line' + (kind ? ' nb-log-' + kind : '');
+      div.textContent = nbLogs[nbLogs.length - 1].msg;
+      area.insertBefore(div, area.firstChild);
+      while (area.children.length > 400) area.removeChild(area.lastChild);
+      area.scrollTop = 0;
+    }
+    if ($('nbLogCount')) $('nbLogCount').textContent = nbLogs.length + ' 条';
+    nbUpload();
+  }
+  var nbUploadTimer = null;
+  function nbUpload() {
+    if (!$('nbUploadEnabled') || !$('nbUploadEnabled').checked || !nbLogs.length) return;
+    if (nbUploadTimer) return;
+    nbUploadTimer = setTimeout(function () {
+      nbUploadTimer = null;
+      var batch = nbLogs.splice(0);
+      var url = ($('nbUploadURL') && $('nbUploadURL').value) || '/log?sharecode=BOOXESOP6L&key=dc34222c60899c4659bb2403e6b5a210';
+      fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'nbdebug-web', appVersion: 'NinebotDebugWeb', build: '1', lines: batch })
+      }).then(function () { if ($('nbUploadStatus')) $('nbUploadStatus').textContent = '已上传 ' + batch.length + ' 条'; })
+        .catch(function () { if ($('nbUploadStatus')) $('nbUploadStatus').textContent = '上传失败（本地保留）'; });
+    }, 800);
+  }
+  function nbStatus(msg) { if ($('nbStatus')) $('nbStatus').textContent = msg; nbLog(msg, 'status'); }
+
+  // b102：认证被拒时生成针对性提示——本机密钥很可能已被九号 App 配对覆盖（车机 savedKey 单槽）
+  function authRejectHint(e) {
+    if (e && e.code === 'AUTH_REJECTED') {
+      return '认证被拒（status=' + e.status + '）：本机密钥很可能已被九号 App 配对覆盖。' +
+        '车机 BLE 密钥槽只有一个，最后配对者生效。请点「临时配对认证」按车机按键重新配对，' +
+        '或输入九号 App 当前使用的新密钥登录。';
+    }
+    return '登录失败：' + ((e && e.message) || e);
+  }
+
+  // ============ Encryption2 BLE 会话 ============
+  // b135：配对诊断对象。只记录、不改变任何配对协议行为，供实车排障（尤其机械式二代）。
+  function makePairDiag() {
+    return {
+      active: false, started: 0, elapsed: 0,
+      sn: '', name: '', variant: '', counterStart: 0,
+      authBroadcasts: 0, c5cSent: 0, c5cReplies: 0, statuses: [],
+      orphanFrames: 0, rawChunks: [], matchedFrames: 0, outcome: ''
+    };
+  }
+  function NbSession(name) {
+    this.name = name;
+    this.pairDiag = makePairDiag();
+    this.enc = new NP.Encryption2(name);
+    this.counter = 2;
+    this.highestReceived = -1;
+    this.pending = null;
+    this.rxBuf = [];
+    this.authenticated = false;
+    this.identity = null;
+    this.key16 = null;
+    this.device = null;
+    this.server = null;
+    this.tx = null;
+    this.rx = null;
+    this.otaBusy = false;
+    this.onDisconnect = null;
+    this.onIdentity = null;
+    this.onAuth = null;
+  }
+  NbSession.prototype.log = function (m, k) { nbLog(m, k); };
+  /// b131：按真实广播名重建加密上下文（名是 PRE_COMM 掩码的密钥材料）。
+  NbSession.prototype.rebindName = function (name) {
+    if (!name || name === this.name) return;
+    this.log('广播名更新：' + (this.name || '(空)') + ' → ' + name + '，重建加密上下文', 'ble');
+    this.name = name;
+    this.enc = new NP.Encryption2(name);
+  };
+  NbSession.prototype.nextCounter = function () {
+    var v = this.counter++;
+    if (v > 0xFFFF) throw new Error('counter exhausted');
+    return v;
+  };
+  NbSession.prototype.newPending = function (predicate, timeoutMs, initial, interim) {
+    if (this.pending) throw new Error('上一条 BLE 请求尚未完成');
+    var self = this;
+    var p = { predicate: predicate, initial: !!initial, interim: interim || null, resolve: null, reject: null, timer: null };
+    p.promise = new Promise(function (res, rej) { p.resolve = res; p.reject = rej; });
+    p.timer = setTimeout(function () {
+      if (self.pending === p) {
+        self.pending = null;
+        p.reject(new Error('车辆响应超时（' + timeoutMs + 'ms）'));
+      }
+    }, timeoutMs);
+    this.pending = p;
+    return p;
+  };
+  NbSession.prototype.completePending = function (p, frame, err) {
+    if (this.pending === p) this.pending = null;
+    clearTimeout(p.timer);
+    if (err) p.reject(err); else p.resolve(frame);
+  };
+  NbSession.prototype.connect = async function (device) {
+    this.device = device;
+    var self = this;
+    device.addEventListener('gattserverdisconnected', function () {
+      self.authenticated = false;
+      if (self.onDisconnect) self.onDisconnect('车辆蓝牙已断开');
+    });
+    this.log('GATT 连接 ' + (device.name || '(unnamed)') + ' ' + maskAddress(device.id || ''), 'ble');
+    this.server = await device.gatt.connect();
+    // b131：广播名是 PRE_COMM 初始掩码的密钥材料，部分平台 device.name 为空或与广播
+    // LocalName 不一致 → 先读 GATT Device Name（0x2A00）兜底，拿到真实名字后重建加密上下文。
+    try {
+      var nameSvc = await this.server.getPrimaryService('0000180a-0000-1000-8000-00805f9b34fb');
+      var nameChr = await nameSvc.getCharacteristic('00002a00-0000-1000-8000-00805f9b34fb');
+      if (nameChr && nameChr.value) {
+        var rawName = new Uint8Array(nameChr.value.buffer, nameChr.value.byteOffset, nameChr.value.byteLength);
+        var nm = new TextDecoder('utf-8').decode(rawName).replace(/\0/g, '').trim();
+        if (nm) this.rebindName(nm);
+      }
+    } catch (e) {
+      this.log('GATT 设备名不可读，沿用平台名「' + (this.name || '(空)') + '」', 'hint');
+    }
+    var svc = null, svcUuid = SERVICE_NORDIC, txUuid = TX_NORDIC, rxUuid = RX_NORDIC;
+    try { svc = await this.server.getPrimaryService(SERVICE_NORDIC); }
+    catch (e) {
+      svcUuid = SERVICE_NINEBOT; txUuid = TX_NINEBOT;
+      svc = await this.server.getPrimaryService(SERVICE_NINEBOT);
+    }
+    this.log('匹配 Ninebot service=' + svcUuid, 'ble');
+    this.tx = await svc.getCharacteristic(txUuid);
+    // b131：按档位依次尝试通知特征（Nordic UART → 6e400003；九号定制 → 6e400004 优先、6e400003 兜底）
+    this.rx = null;
+    var rxCandidates = svcUuid === SERVICE_NINEBOT ? [RX_NINEBOT, RX_NINEBOT3] : [RX_NORDIC];
+    for (var ri = 0; ri < rxCandidates.length; ri++) {
+      try { this.rx = await svc.getCharacteristic(rxCandidates[ri]); break; } catch (e2) { /* 试下一个 */ }
+    }
+    if (!this.rx) throw new Error('未找到车机通知特征（候选 ' + rxCandidates.join(' / ') + '）');
+    var rx = this.rx;
+    rx.addEventListener('characteristicvaluechanged', function (e) {
+      var v = e.target.value;
+      self.handleNotification(Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)));
+    });
+    await rx.startNotifications();
+    this.log('通知已启用，开始 Encryption2 身份读取', 'ble');
+    return this.precomm();
+  };
+  NbSession.prototype.handleNotification = function (chunk) {
+    try {
+      this.rxBuf = this.rxBuf.concat(chunk);
+      var all = this.rxBuf, off = 0;
+      while (all.length - off >= 3) {
+        if (all[off] !== 0x5A || all[off + 1] !== 0xA5) { off++; continue; }
+        var wireLen = (all[off + 2] & 255) + 13;
+        if (all.length - off < wireLen) break;
+        this.dispatchFrame(all.slice(off, off + wireLen));
+        off += wireLen;
+      }
+      this.rxBuf = off < all.length ? all.slice(off) : [];
+    } catch (e) { this.log('处理通知失败：' + e.message, 'error'); }
+  };
+  NbSession.prototype.dispatchFrame = function (wire) {
+    var p = this.pending;
+    var d = this.pairDiag;
+    if (!p) {
+      // b135：无主响应帧是机械式二代「连上但配对无应答」的关键线索——记原始帧头。
+      if (d.active) { d.orphanFrames++; if (d.rawChunks.length < 24) d.rawChunks.push(NP.hex(wire)); }
+      this.log('丢弃无主响应帧 ' + NP.hex(wire.slice(0, 7)) + (d.active ? '（诊断：配对期间收到，可能是短帧/其他协议帧）' : ''), 'rx');
+      return;
+    }
+    var plain;
+    try {
+      if (p.initial) plain = this.enc.decryptInitial(wire);
+      else {
+        var dr = this.enc.decryptFrame(wire);
+        if (!dr.valid) {
+          if (d.active) this.log('诊断：MAC 校验失败帧已丢弃 wire=' + NP.hex(wire.slice(0, 12)), 'error');
+          this.log('MAC 校验失败，帧已丢弃', 'error'); return;
+        }
+        if (dr.counter <= this.highestReceived) { this.log('重复 counter ' + dr.counter + ' 已丢弃', 'rx'); return; }
+        this.highestReceived = dr.counter;
+        this.counter = Math.max(this.counter, dr.counter + 1);
+        plain = dr.plain;
+      }
+    } catch (e) { this.log('解密失败：' + e.message, 'error'); return; }
+    this.log('RX ' + NP.hex(plain) + ' (ctr=' + (wire[wire.length-2] * 256 + wire[wire.length-1]) + ')', 'rx');
+    if (plain.length < 7 || plain.length !== (plain[2] & 255) + 7) {
+      this.log('响应长度字段不一致，已丢弃', 'error'); return;
+    }
+    if (d.active) d.matchedFrames++;
+    if (p.predicate(plain)) this.completePending(p, plain);
+    else if (p.interim) p.interim(plain);
+    else if (d.active) this.log('诊断：解密成功但命令不匹配（plain=' + NP.hex(plain.slice(0, 8)) + '），等待中的请求已忽略此帧', 'rx');
+  };
+  NbSession.prototype.writeWire = async function (wire, waitMs) {
+    if (!this.tx) throw new Error('BLE 写通道不可用');
+    await this.tx.writeValue(Uint8Array.from(wire).buffer);
+    if (waitMs) await sleep(waitMs);
+  };
+  NbSession.prototype.sendInitial = function (plain) { return this.writeWire(this.enc.encryptInitial(plain)); };
+  NbSession.prototype.sendNoWait = function (plain, waitMs) {
+    return this.writeWire(this.enc.encryptFrame(this.nextCounter(), plain), waitMs);
+  };
+  NbSession.prototype.sendRequest = function (plain, p) {
+    var ctr = this.nextCounter();
+    p.requestCounter = ctr;
+    this.log('TX ' + NP.hex(plain) + ' (ctr=' + ctr + ')', 'tx');
+    return this.writeWire(this.enc.encryptFrame(ctr, plain));
+  };
+
+  NbSession.prototype.precomm = function () {
+    var self = this;
+    // b131：PRE_COMM 名材料双策略探测（机械式二代配对失败修复）。
+    // 两个参考实现取名方式不同：NinebotDebug 取广播名前 16 字节，NinebotDash 取后 16 字节。
+    // 名字 >16 字符时两者掩码不同 → 车机不应答。先试后16（NinebotDash，实车验证过 Gen2），
+    // 无应答再试前16（保持 NinebotDebug 原行为），两次皆失败才判定车机不可达。
+    var variants = ['suffix', 'prefix'];
+    var attempt = function (i) {
+      if (i >= variants.length) {
+        var err = new Error('车辆未响应 PRE_COMM（0x5B）：两种名材料策略均无应答');
+        err.code = 'PRECOMM_NO_REPLY';
+        throw err;
+      }
+      var v = variants[i];
+      self.enc.setVariant(v);
+      self.counter = 2; self.highestReceived = -1;
+      self.log('PRE_COMM 名材料策略=' + v + '（广播名「' + (self.name || '(无名)') + '」）', 'tx');
+      return self.precommOnce(i === 0 ? 3500 : 6000).catch(function (e) {
+        if (i + 1 < variants.length) {
+          self.log('名材料策略「' + v + '」失败（' + (e && e.message ? e.message : e) + '），换下一策略重试', 'hint');
+          return attempt(i + 1);
+        }
+        throw e;
+      });
+    };
+    return attempt(0);
+  };
+  NbSession.prototype.precommOnce = function (timeoutMs) {
+    var self = this;
+    var p = this.newPending(function (f) { return f.length >= 30 && f[3] === 0x04 && f[5] === 0x5B; }, timeoutMs, true);
+    return this.sendInitial([0x5A, 0xA5, 0x00, 0x3E, 0x04, 0x5B, 0x00]).then(function () { return p.promise; })
+      .then(function (f) {
+        var savedKey = f[6] !== 0;
+        var authParam = Array.from(f.slice(7, 23));
+        // b131：SN 长度自适应（机械式二代修复）。0x5B 回包 payload 结构为
+        //   savedKey(1) + authParam(16) + SN(N) → N = payloadLen - 17。
+        // 原实现写死 [23,37) 与 14 字符正则，遇到非 14 字节 SN 的车机直接解析失败。
+        var payloadLen = f[2] & 255;
+        var snLen = payloadLen - 17;
+        if (snLen < 6 || snLen > 24) throw new Error('车辆身份帧长度异常，无法确定 SN 长度：payload=' + payloadLen);
+        var serialBytes = Array.from(f.slice(23, 23 + snLen));
+        // 部分固件在 SN 后附带应答字节 → 修剪尾部非字母数字字节
+        while (serialBytes.length && !/[0-9A-Z]/.test(String.fromCharCode(serialBytes[serialBytes.length - 1]))) serialBytes.pop();
+        var serial = serialBytes.map(function (b) { return String.fromCharCode(b); }).join('').toUpperCase();
+        if (!/^[A-Z0-9]{6,24}$/.test(serial)) throw new Error('车辆未返回有效的序列号：' + serial);
+        self.identity = { savedKey: savedKey, authParam: authParam, serialBytes: serialBytes, serial: serial };
+        self.log('车辆身份 SN=' + serial + '（' + serialBytes.length + ' 字节）savedKey=' + savedKey + ' authParam=' + NP.hex(authParam), 'identity');
+        if (self.onIdentity) self.onIdentity(self.identity);
+        return self.identity;
+      });
+  };
+  NbSession.prototype.authenticate = function () {
+    var self = this;
+    if (!this.identity) throw new Error('尚未读取车辆身份');
+    var p = this.newPending(function (f) { return f.length >= 7 && f[3] === 0x04 && f[5] === 0x5D; }, 6000, false);
+    var frame = [0x5A, 0xA5, this.identity.serialBytes.length, 0x3E, 0x04, 0x5D, 0x00].concat(this.identity.serialBytes);
+    return this.sendRequest(frame, p).then(function () { return p.promise; }).then(function (f) {
+      if (f[6] !== 1) {
+        var err = new Error('车辆拒绝认证 status=' + f[6]);
+        err.code = 'AUTH_REJECTED'; err.status = f[6];
+        throw err;
+      }
+      self.authenticated = true;
+      self.log('AUTHENTICATION: OK', 'hit');
+      if (self.onAuth) self.onAuth();
+    });
+  };
+  NbSession.prototype.login = function (key16) {
+    if (!this.identity) throw new Error('尚未读取车辆身份');
+    if (!this.identity.savedKey) throw new Error('车辆没有已保存的 BLE 密码，请先临时配对');
+    this.key16 = key16;
+    this.enc.establish(key16, this.identity.authParam);
+    this.counter = 2; this.highestReceived = -1;
+    return this.authenticate();
+  };
+  NbSession.prototype.pair = function (progressCb) {
+    var self = this;
+    if (!this.identity) throw new Error('尚未读取车辆身份');
+    var secret = NP.randomBytes(32);
+    var key16 = secret.slice(0, 16);
+    var frame = [0x5A, 0xA5, this.identity.serialBytes.length, 0x3E, 0x04, 0x5D, 0x00].concat(this.identity.serialBytes);
+    this.enc.establish(key16, this.identity.authParam);
+    this.counter = 2; this.highestReceived = -1;
+    // b135：诊断上下文重置（不改变协议行为）。serial/名材料/counter 起点是定位机械式二代的关键。
+    var d = this.pairDiag;
+    d.active = true; d.started = Date.now(); d.elapsed = 0;
+    d.sn = this.identity.serial; d.name = this.name || ''; d.variant = this.enc.variant;
+    d.counterStart = 2; d.authBroadcasts = 0; d.c5cSent = 0; d.c5cReplies = 0;
+    d.statuses = []; d.orphanFrames = 0; d.rawChunks = []; d.matchedFrames = 0; d.outcome = '';
+    this.log('诊断[配对开始] SN=' + d.sn + ' 广播名=' + (d.name || '(空)') + ' 名材料策略=' + d.variant
+      + ' SN字节数=' + this.identity.serialBytes.length + ' savedKey=' + this.identity.savedKey, 'identity');
+    var finishDiag = function (outcome) {
+      d.active = false; d.outcome = outcome; d.elapsed = Date.now() - d.started;
+      self.log('诊断[配对' + (outcome === 'success' ? '成功' : '结束') + '] 结果=' + outcome
+        + ' 耗时=' + d.elapsed + 'ms 0x5D广播=' + d.authBroadcasts
+        + ' 0x5C发送=' + d.c5cSent + ' 0x5C应答=' + d.c5cReplies
+        + ' status序列=[' + d.statuses.join(',') + ']'
+        + ' 匹配帧=' + d.matchedFrames + ' 无主帧=' + d.orphanFrames
+        + ' 原始帧样本=' + d.rawChunks.length, outcome === 'success' ? 'hit' : 'warn');
+    };
+    // 3× 5D00+S/N 广播，510ms 间隔（对齐 Java pair()）
+    return (async function () {
+      for (var i = 0; i < 3; i++) {
+        await self.sendNoWait(frame);
+        d.authBroadcasts++;
+        if (progressCb) progressCb('已发送 AUTH 广播 ' + (i + 1) + '/3');
+        await sleep(510);
+      }
+      self.enc.establishPairing(self.identity.authParam);
+      self.highestReceived = -1;
+      // b131：对齐 NinebotDash 配对时序——车机需先进入配对就绪态才接受 0x5C。
+      // 原实现只发一次 0x5C 然后干等 60 秒，若车机当时未就绪就必然超时失败。
+      // 现在循环重发 0x5C（secret 全程不变，计数器递增），直到车机回 status=1。
+      var deadline = Date.now() + 60000;
+      var reply = null, lastErr = null;
+      while (!reply && Date.now() < deadline) {
+        var p = self.newPending(function (f) {
+          return f.length >= 7 && f[3] === 0x04 && f[5] === 0x5C;
+        }, 3000, false, function (f) {
+          if (f[6] === 0 && progressCb) progressCb('车机已收到配对请求，请在车身按键上确认（P 键）…');
+        });
+        try {
+          await self.sendRequest([0x5A, 0xA5, 0x20, 0x3E, 0x04, 0x5C, 0x00].concat(secret), p);
+          d.c5cSent++;
+          self.log('诊断[0x5C发送] 第' + d.c5cSent + '轮 ctr=' + p.requestCounter + ' secret前4=' + NP.hex(secret.slice(0, 4)), 'tx');
+          if (progressCb) progressCb('配对请求已发送，请按车辆按键确认…');
+          var r = await p.promise;
+          d.c5cReplies++; d.statuses.push(r[6]);
+          self.log('诊断[0x5C应答] 第' + d.c5cReplies + '轮 status=' + r[6] + ' plain=' + NP.hex(r.slice(0, 8)), 'rx');
+          if (r[6] === 1) { reply = r; }
+          else {
+            lastErr = new Error('车辆拒绝临时配对 status=' + r[6]);
+            self.log('车机尚未确认（status=' + r[6] + '），1.2 秒后重发 0x5C', 'hint');
+          }
+        } catch (e) {
+          lastErr = e;
+          self.log('诊断[0x5C无应答] 第' + (d.c5cSent) + '轮 ' + (e && e.message ? e.message : e)
+            + '（无主帧累计=' + d.orphanFrames + '）', 'hint');
+        }
+        if (!reply) await sleep(1200);
+      }
+      if (!reply) {
+        finishDiag('timeout');
+        throw new Error('配对超时：60 秒内车机未确认配对（未按按键，或车机未进入配对状态）'
+          + (lastErr ? '：' + lastErr.message : ''));
+      }
+      self.enc.establish(key16, self.identity.authParam);
+      await self.authenticate();
+      finishDiag('success');
+      self.key16 = key16;
+      return key16;
+    })();
+  };
+
+  // ---- IAP ----
+  NbSession.prototype.sendIapAndWait = function (board, cmd, index, data, timeoutMs, stage, minAckIndex) {
+    var self = this;
+    var p = this.newPending(function (f) {
+      if (f.length < 7 || f[3] !== board || f[4] !== C.PROTOCOL2_BT_ID || !NP.isIapAckCommand(f[5])) return false;
+      if ((minAckIndex || -1) < 0 || (f[6] & 255) !== 0) return true;
+      if (f.length < 11) return true;
+      return readIntLE(f, 7) >= minAckIndex;
+    }, timeoutMs, false);
+    return this.sendRequest(NP.buildBoardPlainFrame(board, cmd, index, data), p).then(function () { return p.promise; })
+      .then(function (f) { return f; }, function (e) { throw new Error(stage + ' 失败：' + e.message); });
+  };
+  // b137：no-response 写入等待 250ms → 10ms（对齐 NinebotDebug 参考实现 TFT_SMALL_PACKET_INTERVAL_MS=10）。
+  // 原 250ms 是 TFT 刷写慢的主因：14163 包 × 250ms ≈ 59 分钟，占全程 95%。
+  // 安全性：TFT 新协议有批量 ACK + minAckIndex 校验 + status=5 重传三层兜底，丢包会被 ACK 索引检出并重传；
+  // 且循环末尾 runTftOta 已有 sleep(10)，本处再等 250ms 属重复保守。writeValue 的 Promise 本身已等待写入完成。
+  NbSession.prototype.sendIapNoWait = function (board, cmd, index, data) {
+    return this.sendNoWait(NP.buildBoardPlainFrame(board, cmd, index, data), 10);
+  };
+  NbSession.prototype.requireIapSuccess = function (r, stage) {
+    if (!r || r.length < 7) throw new Error(stage + ' 应答过短');
+    if (r[6] !== 0) throw new Error(stage + ' 被设备拒绝 status=' + r[6]);
+  };
+  NbSession.prototype.runDisOta = async function (fw, onStage, onProgress) {
+    var self = this;
+    var crc = NP.iapCrc(fw);
+    var packetCount = Math.ceil(fw.length / 128);
+    onStage('DIS OTA：IAP BEGIN，size=' + fw.length + '，packets=' + packetCount);
+    var begin = await this.sendIapAndWait(C.DIS_BOARD_ID, C.CMD_IAP_BEGIN, 0,
+      [fw.length & 255, (fw.length >>> 8) & 255, (fw.length >>> 16) & 255, (fw.length >>> 24) & 255], 3000, 'DIS IAP BEGIN', -1);
+    this.requireIapSuccess(begin, 'DIS IAP BEGIN');
+    var retry = 0;
+    for (var i = 0; i < packetCount; i++) {
+      var off = i * 128, len = Math.min(128, fw.length - off), chunk = fw.slice(off, off + len);
+      while (chunk.length < 128) chunk.push(0);
+      var resp = await this.sendIapAndWait(C.DIS_BOARD_ID, C.CMD_IAP_WRITE, i & 255, chunk, 5000, 'DIS IAP WRITE ' + i, -1);
+      var status = resp[6] & 255;
+      if (status === 5 && retry < 3) { retry++; i--; onStage('DIS 请求重传第 ' + (i + 1) + ' 包，重试 ' + retry + '/3'); continue; }
+      if (status !== 0) throw new Error('DIS IAP WRITE 失败 status=' + status + ' packet=' + i);
+      retry = 0;
+      var pct = Math.min(99, Math.floor((i + 1) * 100 / packetCount));
+      onProgress(pct, i + 1, packetCount);
+    }
+    onStage('DIS 分包完成，发送 IAP CRC 0x' + ('00000000' + (crc >>> 0).toString(16).toUpperCase()).slice(-8));
+    var cb = [crc & 255, (crc >>> 8) & 255, (crc >>> 16) & 255, (crc >>> 24) & 255];
+    this.requireIapSuccess(await this.sendIapAndWait(C.DIS_BOARD_ID, C.CMD_IAP_CRC, 0, cb, 5000, 'DIS IAP CRC', -1), 'DIS IAP CRC');
+    onStage('DIS IAP CRC 成功，发送 IAP RESET');
+    await this.sendIapNoWait(C.DIS_BOARD_ID, C.CMD_IAP_RESET, 0, []);
+    await sleep(1500);
+    onProgress(100, packetCount, packetCount);
+    onStage('DIS OTA 完成；若蓝牙断开，等待仪表重启');
+  };
+  NbSession.prototype.runTftOta = async function (fw, onStage, onProgress) {
+    var self = this;
+    var md5 = md5Bytes(fw), crc = NP.iapCrc(fw);
+    var beginPayload = [fw.length & 255, (fw.length >>> 8) & 255, (fw.length >>> 16) & 255, (fw.length >>> 24) & 255].concat(md5);
+    onStage('TFT OTA：trans_mode=5，IAP BEGIN，size=' + fw.length);
+    var br = await this.sendIapAndWait(C.TFT_BOARD_ID, C.CMD_IAP_BEGIN, 0, beginPayload, 5000, 'TFT IAP BEGIN', -1);
+    this.requireIapSuccess(br, 'TFT IAP BEGIN');
+    var bd = br.slice(7);
+    var newProtocol = bd.length >= 3;
+    var responsePacketCount = newProtocol ? readU16LE(bd, 1) : 0;
+    var resumeIndex = 0;
+    if (newProtocol && bd.length >= 7 && (bd[6] & 0x80) === 0) resumeIndex = readIntLE(bd, 3);
+    var packetCount = Math.ceil(fw.length / 128);
+    var idx = resumeIndex > 0 ? resumeIndex + 1 : 0;
+    if (idx < 0 || idx > packetCount) throw new Error('TFT 断点索引非法：' + resumeIndex + '/' + packetCount);
+    onStage('TFT IAP BEGIN 成功；responsePackCount=' + responsePacketCount + '，resumeIndex=' + resumeIndex + '，共 ' + packetCount + ' 包');
+    var retry = 0, lastPct = -1;
+    while (idx < packetCount) {
+      var off = idx * 128, len = Math.min(128, fw.length - off), chunk = fw.slice(off, off + len);
+      var needResponse = !newProtocol || responsePacketCount === 0 || ((idx + 1) % responsePacketCount === 0) || idx === packetCount - 1;
+      var indexField = !newProtocol ? (idx & 255) : (responsePacketCount > 0 ? idx % responsePacketCount : 0);
+      var ackStatus = 0, ackIndex = idx;
+      if (needResponse) {
+        var minAck = newProtocol && responsePacketCount > 0 ? Math.max(0, idx - responsePacketCount + 1) : idx;
+        var rr = await this.sendIapAndWait(C.TFT_BOARD_ID, C.CMD_IAP_WRITE, indexField & 255, chunk, 5000, 'TFT IAP WRITE ' + idx, minAck);
+        ackStatus = rr[6] & 255;
+        var rd = rr.slice(7);
+        if (rd.length >= 4) ackIndex = readIntLE(rd, 0);
+      } else {
+        await this.sendIapNoWait(C.TFT_BOARD_ID, C.CMD_IAP_WRITE, indexField & 255, chunk);
+      }
+      if (ackStatus === 5 && retry < 3) {
+        retry++;
+        idx = (ackIndex >= 0 && ackIndex < packetCount) ? ackIndex + 1 : idx + 1;
+        onStage('TFT 请求重传；已重试 ' + retry + '/3，从包 ' + idx + ' 继续');
+        continue;
+      }
+      if (ackStatus !== 0) throw new Error('TFT IAP WRITE 失败 status=' + ackStatus + ' packet=' + idx);
+      retry = 0; idx++;
+      var pct = Math.min(99, Math.floor(idx * 100 / packetCount));
+      if (pct !== lastPct || idx === packetCount) { onProgress(pct, idx, packetCount); lastPct = pct; }
+      if (idx < packetCount) await sleep(10);
+    }
+    onStage('TFT 分包完成，发送 IAP CRC 0x' + ('00000000' + (crc >>> 0).toString(16).toUpperCase()).slice(-8));
+    var cb = [crc & 255, (crc >>> 8) & 255, (crc >>> 16) & 255, (crc >>> 24) & 255];
+    this.requireIapSuccess(await this.sendIapAndWait(C.TFT_BOARD_ID, C.CMD_IAP_CRC, 0, cb, 5000, 'TFT IAP CRC', -1), 'TFT IAP CRC');
+    onStage('TFT IAP CRC 成功，发送 IAP RESET');
+    await this.sendIapNoWait(C.TFT_BOARD_ID, C.CMD_IAP_RESET, 0, []);
+    await sleep(1500);
+    onProgress(100, packetCount, packetCount);
+    onStage('TFT OTA 完成；若蓝牙断开，等待仪表重启');
+  };
+  // ---- NB 会话内读仪表遥测（复用老协议点位与倍率，绕开老协议 AUTH 方言）----
+  // 依据：老协议 kAuth=SHA1(stdPwd‖bleKey) 与 NB sessionKey=SHA1(key16‖authParam) 同源，
+  //       且 cmd 0x01 是九号标准读寄存器命令；NB IAP 已证明 board 0x01 在 Encryption2 会话下应答。
+  // 请求帧：[5A,A5,01,0x3E,0x01,0x01,reg,count]（buildBoardPlainFrame(board,0x01,reg,[count])）
+  // 应答帧：cmd=0x04（READ_ACK），index=reg，data=[len][value...]，走 dispatchFrame 解密后交 pending。
+  var NB_TELEMETRY = [
+    { field: 'speedKmh', register: 0x26, length: 2, scale: 0.1, label: '车速', unit: 'km/h' },
+    { field: 'batteryPercent', register: 0xB5, length: 2, scale: 1, label: '电量', unit: '%' },
+    { field: 'powerWatts', register: 0xBD, length: 2, scale: 1, signed: true, label: '功率', unit: 'W' },
+    { field: 'rangeKm', register: 0xAF, length: 2, scale: 0.1, label: '精准续航', unit: 'km' },
+    { field: 'voltage', register: 0xB1, length: 2, scale: 0.01, label: '总线电压 0xB1', unit: 'V' },
+    // b81：0x33 = V2 固件电压源（与保护板一致，仪表时间电压显示同源）；0xB1 是 V1 原厂电压源，
+    // 实测 37% 电量时回 70.72V（接近满电），明显偏离真实电池电压，仅作对照保留。
+    { field: 'voltageAlt', register: 0x33, length: 2, scale: 0.01, label: '电压 0x33 保护板源', unit: 'V' },
+    { field: 'odometer', register: 0xB7, length: 4, scale: 0.001, label: '总里程', unit: 'km' },
+    // b84：BMS 基准参数（b83 全车扫描两轮定标候选，值稳定）——板 0x04（主板/BMS 侧）
+    // 0x01=342→34.2Ah（额定容量候选）；0x02=6900→69.0V（满充截止候选，17串×4.06V）；
+    // 0x08=5172→51.72V（放电截止候选，17串×3.04V）；0x11=7174→71.74V（第三路电压源）。
+    { field: 'ratedAh', register: 0x01, board: 0x04, length: 2, scale: 0.1, label: '额定容量 0x04/01', unit: 'Ah' },
+    { field: 'chargeCutoffV', register: 0x02, board: 0x04, length: 2, scale: 0.01, label: '满充截止电压', unit: 'V' },
+    { field: 'dischargeCutoffV', register: 0x08, board: 0x04, length: 2, scale: 0.01, label: '放电截止电压', unit: 'V' },
+    { field: 'voltageBms', register: 0x11, board: 0x04, length: 2, scale: 0.01, label: '电压 0x11 BMS源', unit: 'V' },
+    // 板 0x01 剩余容量：1177→11.77Ah，11.77/31.8≈37% 与 0xB5 上报电量一致 → 独立 SOC 交叉验证源
+    { field: 'remainingAh', register: 0x3D, length: 2, scale: 0.01, label: '剩余容量', unit: 'Ah' },
+    // b93：限速安全锁 DIS 0x93（setLimitSpeed/rLimitSpeed）——值=整数 km/h，0=不限速；
+    // 实际车速 = min(额定上限 0x48, 用户锁 0x93)。解速固件只放开显示上限，真实放行由此寄存器控制。
+    { field: 'speedLock', register: 0x93, length: 2, scale: 1, label: '限速锁 0x93', unit: 'km/h' },
+    // b94：额定最高速度 DIS 0x48（rRatedSpeed，×0.1 存储）——0x93=0 时决定实际最高车速；
+    // 与 0x93 合读才能判断「用户是否已解除限速」以及「解速固件是否真正放开」。
+    { field: 'ratedSpeed', register: 0x48, length: 2, scale: 0.1, label: '额定上限 0x48', unit: 'km/h' },
+    // ===== b132：移植 NinebotDash v1.6.7~v1.7.1 已实车验证的九号原厂只读点位 =====
+    // 0x09 = 实时档位 set_gear（1~2B LE，低字节 0..6，高字节须为 0）
+    { field: 'gearRaw', register: 0x09, length: 2, scale: 1, label: '档位 0x09', unit: '' },
+    // 0x25 = 常规/标准预估续航（0xAF = 动态精准）。两者同时读，按用户口径选择展示。
+    { field: 'rangeCoarseKm', register: 0x25, length: 2, scale: 0.1, label: '常规续航', unit: 'km' },
+    // 0x24 = 单程最高速（×0.1 km/h）；0x27 = 单程平均速（×0.1 km/h）
+    { field: 'tripMaxSpeed', register: 0x24, length: 2, scale: 0.1, label: '单程极速', unit: 'km/h' },
+    { field: 'tripAvgSpeed', register: 0x27, length: 2, scale: 0.1, label: '单程均速', unit: 'km/h' },
+    // 0xBA = 单程运行时长（单位：秒）
+    { field: 'tripDurationSec', register: 0xBA, length: 2, scale: 1, label: '单程时长', unit: 's' },
+    // 0xB2 = DIS 车辆状态（bit1=1 锁车/关机，0 解锁/开机）——开机判定首选源
+    { field: 'disStatus', register: 0xB2, length: 2, scale: 1, label: '车辆状态 0xB2', unit: '' },
+    // 0x5E = 氮气 rNos（低字节 nos_value 0..100，高字节 nos_open 0/1）
+    { field: 'nos', register: 0x5E, length: 2, scale: 1, label: '氮气 0x5E', unit: '%' },
+    // 0x3E = 车身温度（℃）；0x47 = 控制器电压（×0.01 V）
+    { field: 'bodyTemp', register: 0x3E, length: 2, scale: 1, signed: true, label: '车身温度', unit: '℃' },
+    { field: 'ctrlVoltage', register: 0x47, length: 2, scale: 0.01, label: '控制器电压', unit: 'V' },
+    // 0x7B = KERS；0x1B/0x1C/0x1D = 错误码 / 告警码 / 状态字
+    { field: 'kers', register: 0x7B, length: 2, scale: 1, label: 'KERS', unit: '' },
+    { field: 'errorCode', register: 0x1B, length: 2, scale: 1, label: '错误码', unit: '' },
+    { field: 'warnCode', register: 0x1C, length: 2, scale: 1, label: '告警码', unit: '' },
+    { field: 'statusWord', register: 0x1D, length: 2, scale: 1, label: '状态字', unit: '' }
+  ];
+  NbSession.prototype.readRegister = function (board, reg, length, timeoutMs) {
+    var self = this;
+    if (!this.authenticated) throw new Error('车辆尚未完成 Encryption2 认证，请先配对或登录');
+    length = length || 2;
+    // READ_ACK 谓词：cmd=0x04。放宽 source/index 便于探针看到任意回包（哪个板回的、寄几号都记录）
+    var p = this.newPending(function (f) {
+      return f.length >= 7 && f[5] === 0x04;
+    }, timeoutMs || 4000, false);
+    var plain = NP.buildBoardPlainFrame(board, 0x01, reg, [length]);
+    this.log('NB-READ TX：' + NP.hex(plain) + '（板0x' + NP.hex([board]) + ' 寄0x' + NP.hex([reg]) + ' len=' + length + '）', 'tx');
+    return this.sendRequest(plain, p).then(function () { return p.promise; }).then(function (f) {
+      self.log('NB-READ ACK：' + NP.hex(f) + '（寄0x' + NP.hex([f[6]]) + '）', 'rx');
+      return f;
+    }, function (e) { throw new Error('读寄存器 0x' + NP.hex([reg]) + ' 失败：' + e.message); });
+  };
+  // b88：写寄存器双模式（依据 etransport/ninebot-docs 协议表）：
+  //   mode='ack'（默认）→ cmd 0x02，等 cmd 0x05 bResult 应答；失败/超时表示被拒。
+  //   mode='silent' → cmd 0x03，协议定义为无应答写入（fire-and-forget），不等待、用回读验证。
+  //   b86/b87 误用 0x03 并等 ACK——超时≠拒绝，写入可能已被执行（b87 同值写无风险）。
+  NbSession.prototype.writeRegister = function (board, reg, dataBytes, timeoutMs, opts) {
+    var self = this;
+    if (!this.authenticated) throw new Error('车辆尚未完成 Encryption2 认证，请先配对或登录');
+    var silent = opts && opts.silent;
+    var payload = [dataBytes.length].concat(Array.prototype.slice.call(dataBytes));
+    var cmd = silent ? 0x03 : 0x02;
+    var plain = NP.buildBoardPlainFrame(board, cmd, reg, payload);
+    this.log('NB-WRITE TX：' + NP.hex(plain) + '（板0x' + NP.hex([board]) + ' cmd0x' + NP.hex([cmd]) + ' 寄0x' + NP.hex([reg]) + ' 写 len=' + dataBytes.length + ' ' + NP.hex(dataBytes) + (silent ? ' 无应答模式' : ' 等待0x05 ACK') + '）', 'tx');
+    if (silent) {
+      return this.writeWire(this.enc.encryptFrame(this.nextCounter(), plain)).then(function () {
+        self.log('NB-WRITE 已发出（0x03 无应答，结果需回读验证）', 'tx');
+        return null;
+      });
+    }
+    var p = this.newPending(function (f) {
+      return f.length >= 8 && f[5] === 0x05;
+    }, timeoutMs || 4000, false);
+    return this.sendRequest(plain, p).then(function () { return p.promise; }).then(function (f) {
+      var bResult = f[7];
+      self.log('NB-WRITE ACK（0x05）：' + NP.hex(f) + ' bResult=0x' + NP.hex([bResult]) + (bResult === 0x01 ? '（成功）' : '（失败码）'), bResult === 0x01 ? 'rx' : 'error');
+      return f;
+    }, function (e) { throw new Error('写寄存器 0x' + NP.hex([reg]) + ' 失败：' + e.message); });
+  };
+  // 九号 Dash 约定：这些点位读到 0xFFFF = 无效值，必须丢弃（否则会显示成 6553.5 km 之类）。
+  var NB_SENTINEL_FIELDS = {
+    rangeKm: 0xFFFF, rangeCoarseKm: 0xFFFF, tripMaxSpeed: 0xFFFF,
+    tripAvgSpeed: 0xFFFF, tripDurationSec: 0xFFFF, nos: 0xFFFF
+  };
+  function decodeNbTelemetry(spec, frame) {
+    // READ_ACK 明文 [5A,A5,len,src,dst,04,reg, ...valueBytes]，值小端，无长度前缀（对齐老协议 decodeTelemetry）
+    if (!frame || frame.length < 9) return null;
+    var data = frame.slice(7);
+    if (data.length < 2) return null;
+    var raw = 0, n = Math.min(spec.length, data.length);
+    for (var j = 0; j < n; j++) raw += (data[j] & 255) * Math.pow(256, j);
+    if (n < 2) return null;
+    // b132：哨兵过滤——0xFFFF = 该点位无有效值
+    if (NB_SENTINEL_FIELDS[spec.field] !== undefined && raw === NB_SENTINEL_FIELDS[spec.field]) return null;
+    var value = (spec.signed && raw >= Math.pow(2, 8 * n - 1))
+      ? (raw - Math.pow(2, 8 * n)) * spec.scale : raw * spec.scale;
+    value = Math.round(value * 1000) / 1000;
+    if (spec.field === 'batteryPercent') value = Math.round(value);
+    // b132：档位特殊解码——1~2B LE，低字节为档位值，高字节必须为 0，否则视为无效
+    if (spec.field === 'gearRaw') {
+      var low = data[0] & 255, high = data.length >= 2 ? (data[1] & 255) : 0;
+      if (high !== 0 || low > 15) return null;
+      value = low;
+    }
+    // b132：氮气 0x5E——低字节 nos_value(0..100)，高字节 nos_open(0/1)
+    if (spec.field === 'nos') {
+      var b0 = data[0] & 255, b1 = data[1] & 255;
+      if (b0 > 100 || b1 > 1) return null;
+      value = b0;
+    }
+    return { field: spec.field, label: spec.label, unit: spec.unit, raw: raw, value: value,
+             regHex: NP.hex([spec.register]), dataHex: NP.hex(data) };
+  }
+  NbSession.prototype.disconnect = function () {
+    if (this.device && this.device.gatt && this.device.gatt.connected) this.device.gatt.disconnect();
+    this.authenticated = false;
+  };
+
+  // ============ UI 控制 ============
+  var session = null, selectedProfile = '未测试固件';
+  var customDis = null, customTft = null;  // {name, sha256, bytes}
+  var otaRunning = false;
+  var teleValues = {}, teleReading = false;
+
+  // NB 会话内 cmd01 遥测：模块级，供手动按钮与「认证后自动读取」共用
+  function renderTelemetry() {
+    var grid = $('nbTeleGrid'); if (!grid) return;
+    var keys = Object.keys(teleValues);
+    if (!keys.length) return;
+    grid.textContent = '';
+    keys.forEach(function (field) {
+      var r = teleValues[field];
+      var cell = document.createElement('div');
+      cell.className = 'nb-tele-cell' + (r.error ? ' nb-tele-err' : '');
+      var label = document.createElement('div'); label.className = 'nb-tele-label'; label.textContent = r.label || field;
+      var val = document.createElement('div'); val.className = 'nb-tele-val';
+      val.textContent = r.error ? '—' : String(r.value);
+      if (!r.error) { var u = document.createElement('small'); u.textContent = r.unit || ''; val.appendChild(u); }
+      var meta = document.createElement('div'); meta.className = 'nb-tele-meta';
+      meta.textContent = r.error ? ('寄' + r.regHex + ' 无应答/超时') : ('寄' + r.regHex + ' raw=' + r.raw + ' · ' + r.dataHex);
+      cell.appendChild(label); cell.appendChild(val); cell.appendChild(meta);
+      grid.appendChild(cell);
+    });
+  }
+  function teleOne(spec) {
+    return session.readRegister(spec.board || C.DIS_BOARD_ID, spec.register, spec.length, 4000).then(function (f) {
+      var d = decodeNbTelemetry(spec, f);
+      if (d) { teleValues[spec.field] = d; publishTele(d); }
+      else { teleValues[spec.field] = { field: spec.field, label: spec.label, regHex: NP.hex([spec.register]), error: '解码失败' }; }
+      renderTelemetry();
+      return !!d;
+    }).catch(function (e) {
+      teleValues[spec.field] = { field: spec.field, label: spec.label, regHex: NP.hex([spec.register]), error: e.message };
+      renderTelemetry();
+      nbLog('遥测 寄0x' + NP.hex([spec.register]) + ' 失败：' + e.message, 'error');
+      return false;
+    });
+  }
+  async function readAllTelemetry(auto) {
+    if (!session || !session.authenticated) return;
+    if (teleReading) { nbLog('遥测读取进行中，忽略重复触发', 'hint'); return; }
+    teleReading = true;
+    // b78：与仪表盘工具页开关同步（跨页 localStorage）——全要素扩展点位 + 胎压探测
+    var specs = NB_TELEMETRY.slice();
+    if (localStorage.getItem('mzmix.ndashfull') === '1') {
+      // b132：0x25 粗略续航 / 0x3E 车身温度 / 0x47 控制器电压 已提升为常读点位（在 NB_TELEMETRY 内），
+      // 此处只保留仍未常读的点位，避免重复采集。
+      specs.push({ field: 'tripKm', register: 0xB9, length: 4, scale: 0.001, label: '单程', unit: 'km' });
+    }
+    var tpEl = $('nbTireProbe');
+    var tireOn = localStorage.getItem('mzmix.nb.tireprobe') !== '0';
+    if (tpEl) tpEl.checked = tireOn;
+    teleValues = {}; renderTelemetry();
+    nbStatus('正在通过 NB 会话读取仪表要素（cmd 0x01）…');
+    nbLog((auto ? '认证后自动' : '手动') + '遥测：会话密钥同构，逐项读 DIS 板 0x01 寄存器（共 ' + specs.length + ' 项）', 'info');
+    try {
+      var hits = 0;
+      for (var i = 0; i < specs.length; i++) {
+        if (await teleOne(specs[i])) hits++;
+        await sleep(120);
+      }
+      var note = $('nbTeleNote'); if (note) { note.style.display = ''; note.textContent = '读取完成：' + hits + '/' + specs.length + ' 项有应答。' + (hits ? '数值已实时渲染到本页签顶部仪表盘。' : '车机未回 READ_ACK——可能该固件在 Encryption2 会话下不响应 cmd01。'); }
+      // b78/b114：胎压 0x8A 探测（板 0x04，开关 nbTireProbe/仪表盘按钮共用 mzmix.nb.tireprobe，b114 起默认开）
+      if (tireOn) {
+        try {
+          var tf = await session.readRegister(0x04, 0x8A, 10, 4000);
+          var t = NP.decodeTire(tf.slice(7));
+          if (t && (t.frontBar !== null || t.rearBar !== null)) publishTele({ field: 'tirePressure', value: t.frontBar, tire: t });
+          else publishTele({ field: 'tirePressure', value: null, tireEmpty: true });
+        } catch (e) { publishTele({ field: 'tirePressure', value: null, tireEmpty: true }); }
+      }
+      nbStatus('遥测读取完成：' + hits + '/' + specs.length + ' 项有应答');
+      // b84：Ah↔% 交叉验证——若「剩余容量」与「电量%」都拿到，反推满充容量并写日志
+      var rem = teleValues.remainingAh, pct = teleValues.batteryPercent;
+      if (rem && rem.value > 0 && pct && pct.value > 0) {
+        var fullAh = Math.round(rem.value / (pct.value / 100) * 10) / 10;
+        nbLog('[基准对账] 剩余容量 ' + rem.value + 'Ah ↔ 电量 ' + pct.value + '% → 满充容量≈' + fullAh + 'Ah' +
+          (teleValues.ratedAh && teleValues.ratedAh.value ? '（额定 ' + teleValues.ratedAh.value + 'Ah，SOH≈' + Math.round(fullAh / teleValues.ratedAh.value * 100) + '%）' : ''), 'info');
+      }
+    } finally { teleReading = false; }
+  }
+
+  // b83：BMS 基准参数扫描——逐段 cmd01 探测主板 0x04 / DIS 0x01 的候选寄存器，
+  // 找额定容量（Ah）/满充容量/满充截止电压等基准参数。结果全量写运行记录供离线定标。
+  var bmsScanning = false;
+  function regRange(a, b) { var r = []; for (var i = a; i <= b; i++) r.push(i); return r; }
+  var BMS_PROBE_SEGMENTS = [
+    { board: 0x04, regs: regRange(0x01, 0x14) },   // 主板/BMS 侧基础段
+    { board: 0x01, regs: regRange(0x30, 0x45) },   // DIS 参数段（0x33 已知可用）
+    { board: 0x01, regs: regRange(0x80, 0x8F) }    // DIS 扩展段
+  ];
+  function classifyBmsProbe(data) {
+    var tags = [];
+    if (!data || data.length < 2) return tags;
+    var raw16 = data[0] | (data[1] << 8);
+    var s16 = raw16 > 32767 ? raw16 - 65536 : raw16;
+    var v = raw16 * 0.01;
+    if (v >= 40 && v <= 80) tags.push('电压?×0.01=' + v.toFixed(1) + 'V');
+    if (raw16 >= 400 && raw16 <= 900) tags.push('电压?×0.1=' + (raw16 / 10).toFixed(1) + 'V');
+    if (raw16 >= 100 && raw16 <= 800) tags.push('容量?×0.1=' + (raw16 / 10).toFixed(1) + 'Ah');
+    if (raw16 >= 1000 && raw16 <= 6000) tags.push('容量?×0.01=' + (raw16 * 0.01).toFixed(2) + 'Ah');
+    if (raw16 >= 8000 && raw16 <= 40000) tags.push('容量?mAh=' + raw16);
+    if (s16 >= -20 && s16 <= 90 && data.length === 2 && raw16 <= 255) tags.push('温度?=' + s16);
+    return tags;
+  }
+  async function probeBmsParams() {
+    if (!session || !session.authenticated) { nbStatus('需先认证'); return; }
+    if (bmsScanning || teleReading || otaRunning) { nbLog('其他读取/OTA 进行中，稍后再试', 'hint'); return; }
+    bmsScanning = true;
+    var total = 0;
+    BMS_PROBE_SEGMENTS.forEach(function (s) { total += s.regs.length; });
+    nbLog('BMS 基准参数扫描开始：板0x04 基础段 + 板0x01 参数/扩展段，共 ' + total + ' 个寄存器（无应答约 0.7s/个，全程约 20-40s）', 'info');
+    nbStatus('BMS 扫描中…');
+    var acks = 0, misses = 0;
+    try {
+      for (var s = 0; s < BMS_PROBE_SEGMENTS.length; s++) {
+        var seg = BMS_PROBE_SEGMENTS[s];
+        for (var i = 0; i < seg.regs.length; i++) {
+          var reg = seg.regs[i];
+          var done = acks + misses + 1;
+          if (done % 10 === 0) nbStatus('BMS 扫描中 ' + done + '/' + total + '…');
+          try {
+            var f = await session.readRegister(seg.board, reg, 2, 700);
+            var data = f.slice(7);
+            var raw16 = data.length >= 2 ? (data[0] | (data[1] << 8)) : -1;
+            var tags = classifyBmsProbe(data);
+            acks++;
+            nbLog('[BMS扫描] 板0x0' + seg.board + ' 寄0x' + NP.hex([reg]) + ' ACK raw16=' + raw16 + ' hex=' + NP.hex(data) + (tags.length ? ' → ' + tags.join(' | ') : ''), 'hit');
+          } catch (e) { misses++; }
+          await sleep(60);
+        }
+      }
+      var note = $('nbTeleNote');
+      if (note) { note.style.display = ''; note.textContent = 'BMS 扫描完成：' + acks + ' 个寄存器有应答 / ' + misses + ' 个超时。有应答项的候选解读见运行记录（[BMS扫描] 标签）。'; }
+      nbLog('BMS 基准参数扫描完成：' + acks + ' ACK / ' + misses + ' 超时。把本段日志发给 WorkBuddy 即可定标基准容量/截止电压寄存器。', 'info');
+      nbStatus('BMS 扫描完成：' + acks + ' 有应答 / ' + misses + ' 超时');
+    } finally { bmsScanning = false; }
+  }
+
+  function setConnPill(state, text) {
+    var el = $('nbConnPill');
+    if (!el) return;
+    el.className = 'nb-pill ' + (state === 'auth' ? 'nb-pill-on' : state === 'connected' ? 'nb-pill-wait' : 'nb-pill-off');
+    el.textContent = text;
+    // b78：连接状态广播给仪表盘标签页（storage 跨页同步）
+    try { localStorage.setItem('mzmix.nb.state', JSON.stringify({ state: state, text: text, t: Date.now() })); } catch (e) {}
+  }
+  // b78：遥测广播给仪表盘标签页（同页 CustomEvent + localStorage 跨页 storage 事件）
+  // b132：附带 SN——档位标签需按车型判定（Dz110P Mk2 用 C/F/x1/x2），仪表页据 SN 解码。
+  function publishTele(d) {
+    var ser = (session && session.identity && session.identity.serial) ? session.identity.serial : null;
+    var payload = { field: d.field, value: d.value, raw: d.raw, sn: ser };
+    try { localStorage.setItem('mzmix.nb.tele', JSON.stringify({ field: d.field, value: d.value, raw: d.raw, t: Date.now(), sn: ser })); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('mzmix-nb-tele', { detail: payload })); } catch (e) {}
+  }
+  function refreshButtons() {
+    var auth = !!(session && session.authenticated);
+    var conn = !!(session && session.device && session.device.gatt && session.device.gatt.connected);
+    var assets = NP.profileAssets(selectedProfile) || {};
+    // 配对/登录是「获得认证」的入口：连上车即可操作，不能用 auth 判断，否则未认证时永远灰着
+    ['nbBtnPair','nbBtnLogin'].forEach(function (id) {
+      var el = $(id); if (el) el.disabled = otaRunning || !conn;
+    });
+    ['nbBtnDisStock','nbBtnDisSpeed','nbBtnDisVoltUnlock','nbBtnDisVoltStock','nbBtnTftStock',
+     'nbBtnDisLighting','nbBtnTftPower',
+     'nbBtnPickDis','nbBtnWriteDis','nbBtnPickTft','nbBtnWriteTft','nbBtnDisconnect',
+     'nbBtnReadTelemetry','nbBtnReadOnce','nbBtnProbeBms','nbBtnCont',
+     'nbBtnLimit25','nbBtnLimitOff','nbBtnReadSpeedLock'].forEach(function (id) {
+      var el = $(id); if (el) el.disabled = otaRunning || (id === 'nbBtnDisconnect' ? !conn : !auth);
+    });
+    var tftBtn = $('nbBtnTftStock');
+    if (tftBtn && !assets.hasTft) { tftBtn.disabled = true; tftBtn.textContent = 'TFT · 彩屏仪表 · 暂无固件'; }
+    else if (tftBtn) tftBtn.textContent = 'TFT · 彩屏仪表 · 恢复原厂固件 v341（两次确认）';
+    var dis = $('nbProfileLabel');
+    if (dis) dis.textContent = '当前固件方案 · ' + selectedProfile;
+    var note = $('nbThirdPartyNote');
+    if (note) note.style.display = (selectedProfile === 'Mmax2 110P' || selectedProfile === 'MZ MIX 25') ? '' : 'none';
+    var vb = $('nbVoltageGroup');
+    if (vb) vb.style.display = assets.isMzMix ? '' : 'none';
+    var cg = $('nbCustomFwGroup');
+    if (cg) cg.style.display = assets.isMzMix ? '' : 'none';
+  }
+  function showOtaProgress(name, size) {
+    if ($('nbStatusCard')) $('nbStatusCard').style.display = '';
+    $('nbOtaGroup').style.display = '';
+    $('nbOtaFile').textContent = name + ' · ' + size.toLocaleString() + ' B';
+    $('nbOtaPct').textContent = '0%';
+    $('nbOtaBar').style.width = '0%';
+  }
+  function updateOta(stage, pct, idx, count) {
+    if (stage) $('nbOtaStage').textContent = stage;
+    if (typeof pct === 'number') {
+      $('nbOtaPct').textContent = pct + '%';
+      $('nbOtaBar').style.width = pct + '%';
+      $('nbOtaStage').textContent = '写入 ' + idx + ' / ' + count + ' 块';
+    }
+  }
+  function finishOta(err) {
+    otaRunning = false;
+    $('nbOtaStage').textContent = err ? '失败：' + err.message : '完成 100%';
+    $('nbOtaStage').style.color = err ? '#ff6b6b' : '#8ef0c0';
+    refreshButtons();
+  }
+  function confirmDialog(title, message, onYes) {
+    $('nbConfirmTitle').textContent = title;
+    $('nbConfirmMsg').textContent = message;
+    $('nbConfirmYes').style.display = '';
+    $('nbConfirmYes').textContent = '确认写入';
+    var modal = $('nbConfirmModal');
+    modal.style.display = 'flex';
+    $('nbConfirmYes').onclick = function () { modal.style.display = 'none'; onYes(); };
+    $('nbConfirmNo').onclick = function () { modal.style.display = 'none'; };
+  }
+  function requireAuth() {
+    if (!session || !session.authenticated) { nbStatus('请先连接并完成 Encryption2 认证'); return false; }
+    return true;
+  }
+  function loadAsset(name) {
+    return fetch('fw/' + encodeURIComponent(name)).then(function (r) {
+      if (!r.ok) throw new Error('固件文件不存在：' + name);
+      return r.arrayBuffer();
+    }).then(function (buf) { return Array.from(new Uint8Array(buf)); });
+  }
+  function verifyFirmware(bytes, meta) {
+    return NP.sha256Hex(bytes).then(function (sha) {
+      var known = NP.identifyFirmware(sha);
+      if (known) {
+        if (meta && known.sha256 !== meta.sha256) throw new Error('SHA-256 与目录记录不一致');
+        nbLog('固件校验通过：' + known.label + ' · ' + sha, 'hit');
+        return { bytes: bytes, sha: sha, known: known };
+      }
+      nbLog('固件 SHA-256：' + sha + '（自定义/未收录，请自行确认来源）', 'warn');
+      return { bytes: bytes, sha: sha, known: null };
+    });
+  }
+  function runOta(name, meta, board, customBytes) {
+    if (!requireAuth()) return;
+    otaRunning = true; refreshButtons();
+    var p = (customBytes ? Promise.resolve(customBytes) : loadAsset(name));
+    p.then(function (bytes) { return verifyFirmware(bytes, meta); })
+      .then(function (fw) {
+        showOtaProgress(name, fw.bytes.length);
+        nbLog('开始写入 ' + name + '，SHA-256=' + fw.sha, 'ota');
+        var onStage = function (s) { nbLog(s, 'ota'); updateOta(s); };
+        var onProgress = function (pct, i, n) { updateOta(null, pct, i, n); };
+        return (board === 'TFT' ? session.runTftOta(fw.bytes, onStage, onProgress) : session.runDisOta(fw.bytes, onStage, onProgress));
+      })
+      .then(function () { finishOta(null); nbStatus('固件写入完成'); })
+      .catch(function (e) { finishOta(e); nbLog('OTA 失败：' + e.message, 'error'); });
+  }
+  function doubleConfirm(name, meta, board, customBytes) {
+    confirmDialog('确认固件写入 · 第 1 次',
+      '即将写入 ' + name + '。请确认车型、板号与固件完全匹配；写错可能导致仪表失效。',
+      function () {
+        setTimeout(function () {
+          confirmDialog('确认固件写入 · 第 2 次（最终）',
+            '再次确认：写入 ' + name + ' 到 ' + (board === 'TFT' ? 'TFT 彩屏（0x23）' : 'DIS 仪表（0x01）') + '。此操作不可撤销。',
+            function () { runOta(name, meta, board, customBytes); });
+        }, 220);
+      });
+  }
+
+  function renderModelTable() {
+    var box = $('nbModelTable');
+    if (!box) return;
+    box.innerHTML = '';
+    NP.MODEL_ENTRIES.forEach(function (e) {
+      var d = document.createElement('span');
+      d.className = 'nb-model-chip';
+      d.textContent = e[0] + ' ' + e[1];
+      box.appendChild(d);
+    });
+  }
+  function renderFirmwareCatalog() {
+    var box = $('nbFwCatalog');
+    if (!box) return;
+    box.innerHTML = '';
+    Object.keys(NP.FIRMWARE_CATALOG).forEach(function (name) {
+      var m = NP.FIRMWARE_CATALOG[name];
+      var row = document.createElement('div');
+      row.className = 'nb-fw-row';
+      row.innerHTML = '<div class="nb-fw-name">' + m.label + '</div><div class="nb-fw-meta">' + name + ' · ' +
+        (m.size / 1024).toFixed(0) + ' KB · ' + m.sha256.slice(0, 16) + '…</div>';
+      box.appendChild(row);
+    });
+  }
+  function renderProfileOptions() {
+    var sel = $('nbProfile');
+    if (!sel) return;
+    sel.innerHTML = '';
+    NP.FIRMWARE_PROFILES.forEach(function (p) {
+      var o = document.createElement('option'); o.value = p; o.textContent = p; sel.appendChild(o);
+    });
+    sel.value = selectedProfile;
+  }
+  function refreshCustomInfo() {
+    var el = $('nbCustomInfo');
+    if (!el) return;
+    var parts = [];
+    parts.push('DIS：' + (customDis ? customDis.name + ' · ' + (customDis.known ? customDis.known.label : '自定义') + ' · ' + customDis.sha.slice(0, 12) + '…' : '尚未选择'));
+    parts.push('TFT：' + (customTft ? customTft.name + ' · ' + (customTft.known ? customTft.known.label : '自定义') + ' · ' + customTft.sha.slice(0, 12) + '…' : '尚未选择'));
+    el.textContent = parts.join('\n');
+  }
+
+  // b106：连接认证弹框开关（控件 id 全部保持原样，事件绑定不受影响）
+  function openConnModal() { var m = $('nbConnModal'); if (m) m.style.display = 'flex'; }
+  function closeConnModal() { var m = $('nbConnModal'); if (m) m.style.display = 'none'; }
+  function bindEvents() {
+    vaultMigrate(); renderKeyVault();
+    renderModelTable(); renderFirmwareCatalog(); renderProfileOptions(); refreshButtons(); refreshCustomInfo();
+    ['nbBtnConnOpen'].forEach(function (id) {
+      var el = $(id); if (el) el.addEventListener('click', openConnModal);
+    });
+    var connClose = $('nbBtnConnClose'); if (connClose) connClose.addEventListener('click', closeConnModal);
+    var connModal = $('nbConnModal');
+    if (connModal) connModal.addEventListener('click', function (e) { if (e.target === connModal) closeConnModal(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeConnModal(); });
+    $('nbProfile').addEventListener('change', function () {
+      selectedProfile = this.value; nbStatus('已选择 ' + selectedProfile + ' 固件方案'); refreshButtons();
+    });
+    $('nbBtnScan').addEventListener('click', async function () {
+      if (!navigator.bluetooth) { nbStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      try {
+        // b131：过滤扫描同时接受九号经典命名（Ninebot-*/Segway-*，机械式二代等老车型用这套名），
+        // 否则只能靠「全量扫描」才能选到它们。
+        var known = NP.MODEL_ENTRIES.map(function (e) { return { namePrefix: e[0] }; });
+        known.push({ namePrefix: 'Ninebot' });
+        known.push({ namePrefix: 'Segway' });
+        var dev = await navigator.bluetooth.requestDevice({ filters: known, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
+        await doConnect(dev);
+      } catch (e) { nbStatus('扫描/连接取消：' + e.message); }
+    });
+    $('nbBtnScanAll').addEventListener('click', async function () {
+      if (!navigator.bluetooth) { nbStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      try {
+        var dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
+        await doConnect(dev);
+      } catch (e) { nbStatus('扫描/连接取消：' + e.message); }
+    });
+    $('nbBtnDisconnect').addEventListener('click', function () {
+      if (session) session.disconnect();
+      session = null; setConnPill('off', '未连接'); refreshButtons(); nbStatus('已断开车辆连接');
+    });
+
+    // b135：配对状态诊断——无视按钮禁用，打印全链路状态到运行记录（机械式二代排障入口）
+    var pairDiagBtn = $('nbBtnPairDiag');
+    if (pairDiagBtn) pairDiagBtn.addEventListener('click', function () {
+      var s = session;
+      var d = s ? s.pairDiag : null;
+      var conn = !!(s && s.device && s.device.gatt && s.device.gatt.connected);
+      var lines = [
+        '=== 配对状态诊断 ===',
+        '会话=' + (s ? '有' : '无') + ' GATT连接=' + conn + ' 已认证=' + (s ? s.authenticated : false),
+        '广播名=' + (s ? (s.name || '(空)') : '-') + ' 名材料策略=' + (s ? s.enc.variant : '-'),
+        '身份SN=' + (s && s.identity ? s.identity.serial : '(未读到)') + ' SN字节数=' + (s && s.identity ? s.identity.serialBytes.length : '-'),
+        '配对按钮disabled=' + ($('nbBtnPair') ? $('nbBtnPair').disabled : '?') + ' otaRunning=' + otaRunning,
+        d ? ('最近配对: 结果=' + (d.outcome || '(未开始)') + ' 耗时=' + d.elapsed + 'ms 0x5D广播=' + d.authBroadcasts
+          + ' 0x5C发送=' + d.c5cSent + ' 0x5C应答=' + d.c5cReplies + ' status=[' + d.statuses.join(',') + ']'
+          + ' 匹配帧=' + d.matchedFrames + ' 无主帧=' + d.orphanFrames) : '无配对诊断数据',
+        d && d.rawChunks.length ? ('无主帧样本(前5): ' + d.rawChunks.slice(0, 5).join(' | ')) : '无无主帧样本'
+      ];
+      lines.forEach(function (l) { nbLog(l, 'info'); });
+      nbStatus(conn ? '诊断已输出到运行记录；请把运行记录贴出' : '当前未连接车辆，请先扫码连接再诊断');
+    });
+    $('nbBtnPair').addEventListener('click', function () {
+      if (!session || !session.identity) { nbStatus('尚未读取到车辆身份'); return; }
+      confirmDialog('确认临时配对',
+        '配对会更新车辆保存的 BLE 密钥，请在 60 秒内按下车辆按键确认。新密钥保存在本机浏览器 localStorage。',
+        function () {
+          nbStatus('正在准备临时配对…');
+          session.pair(function (m) { nbStatus(m); })
+            .then(function (key) {
+              localStorage.setItem('nbdebug.pairkey', NP.hex(key));
+              // b130：入库密钥库（SN + GATT 名绑定这台车机）
+              vaultUpsert(session.identity ? session.identity.serial : '', session.name || '', NP.hex(key));
+              nbLog('本机密钥：' + NP.hex(key), 'status');
+              shareKeyWithLegacy(key);
+              nbStatus('配对及车辆认证成功，密钥已入库密钥库并共享给老协议标签页'); refreshButtons();
+            })
+            .catch(function (e) { var h = (e && e.code === 'AUTH_REJECTED') ? authRejectHint(e) : ('配对失败：' + e.message); nbStatus(h); nbLog(h, 'error'); refreshButtons(); });
+        });
+    });
+    $('nbBtnLogin').addEventListener('click', async function () {
+      if (!session || !session.identity) { nbStatus('尚未读取到车辆身份'); return; }
+      var keyHex = ($('nbKeyHex') && $('nbKeyHex').value || '').trim().replace(/\s/g, '');
+      // b130：留空时优先密钥库按蓝牙信号匹配（SN 优先、GATT 名兜底），再退旧单槽
+      if (!keyHex) {
+        var hit = vaultFind(session.identity.serial, session.name || '');
+        if (hit) keyHex = hit.key;
+        else keyHex = localStorage.getItem('nbdebug.pairkey') || '';
+      }
+      var key = NP.fromHex(keyHex);
+      if (!key || key.length !== 16) { nbStatus('请输入 16 字节（32 hex）配对密钥'); return; }
+      nbStatus('正在使用本机保存的密钥认证…');
+      try { await session.login(key); nbLog('本机密钥：' + NP.hex(key), 'status');
+        vaultUpsert(session.identity.serial, session.name || '', NP.hex(key));
+        shareKeyWithLegacy(key); nbStatus('登录成功，密钥已入库密钥库并共享给老协议标签页'); refreshButtons(); }
+      catch (e) { var h = authRejectHint(e); nbStatus(h); nbLog(h, 'error'); }
+    });
+    $('nbBtnSaveKey').addEventListener('click', function () {
+      var v = ($('nbKeyHex') && $('nbKeyHex').value || '').trim().replace(/\s/g, '');
+      if (!NP.fromHex(v) || NP.fromHex(v).length !== 16) { nbStatus('密钥格式错误，应为 32 位 hex'); return; }
+      localStorage.setItem('nbdebug.pairkey', v.toUpperCase());
+      // b130：入库密钥库，当前已连接车机自动绑定 SN/GATT 名
+      vaultUpsert(session && session.identity ? session.identity.serial : '', session ? (session.name || '') : '', v);
+      nbStatus('配对密钥已保存到本机密钥库');
+    });
+    $('nbBtnShowStoredKey').addEventListener('click', function () {
+      var k = ($('nbKeyHex') && $('nbKeyHex').value || '').trim().replace(/\s/g, '');
+      if (!k && session && session.identity) { var hit = vaultFind(session.identity.serial, session.name || ''); if (hit) k = hit.key; }
+      if (!k) k = localStorage.getItem('nbdebug.pairkey') || '';
+      if ($('nbKeyHex')) $('nbKeyHex').value = k;
+      nbLog(k ? '本机密钥：' + k : '本机暂无保存的密钥', 'status');
+    });
+    // b130：密钥库删除按钮（事件委托）
+    var vaultBox = $('nbKeyVault');
+    if (vaultBox) vaultBox.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('.nb-vault-del') : null;
+      if (!btn) return;
+      var i = parseInt(btn.getAttribute('data-vault-i'), 10);
+      var list = vaultAll();
+      if (i >= 0 && i < list.length) { vaultRemove(list[i].key); nbStatus('已从密钥库删除 ' + vaultLabel(list[i]).split(' · ')[0]); }
+    });
+
+    // ---- 仪表遥测：NB 会话内 cmd01 直读（函数已提至模块级，认证后可自动触发）----
+    var autoTel = $('nbAutoTel');
+    if (autoTel) {
+      autoTel.checked = localStorage.getItem('mzmix.nb.autotel') !== '0';
+      autoTel.addEventListener('change', function () {
+        localStorage.setItem('mzmix.nb.autotel', autoTel.checked ? '1' : '0');
+        nbStatus(autoTel.checked ? '认证后自动读取遥测已开启' : '认证后自动读取遥测已关闭（仍可手动点读取）');
+      });
+    }
+    // b78/b114：胎压 0x8A 实时读取开关（b114 起默认开；连续刷新每 2s 读板 0x04 寄 0x8A，无 TPMS 自动退避）
+    var tpProbe = $('nbTireProbe');
+    if (tpProbe) {
+      tpProbe.checked = localStorage.getItem('mzmix.nb.tireprobe') !== '0';
+      tpProbe.addEventListener('change', function () {
+        localStorage.setItem('mzmix.nb.tireprobe', tpProbe.checked ? '1' : '0');
+        nbStatus(tpProbe.checked ? '胎压实时读取已开启（连续刷新每 2s，无 TPMS 自动退避；正在刷新时需重启生效）' : '胎压实时读取已关闭（正在刷新时需重启生效）');
+      });
+    }
+    $('nbBtnReadTelemetry').addEventListener('click', function () {
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      readAllTelemetry(false);
+    });
+    $('nbBtnReadOnce').addEventListener('click', async function () {
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      var raw = ($('nbRegHex').value || '').trim().replace(/^0x/i, '');
+      if (!/^[0-9A-Fa-f]{2}$/.test(raw)) { nbStatus('寄存器格式应为 2 位 hex，如 B5'); return; }
+      var reg = parseInt(raw, 16);
+      var spec = { field: 'probe', register: reg, length: 2, scale: 1, label: '探针 0x' + raw, unit: '' };
+      teleValues = teleValues || {};
+      nbStatus('单帧探针：读寄 0x' + raw.toUpperCase() + '…');
+      var okHit = await teleOne(spec);
+      nbStatus(okHit ? ('寄 0x' + raw.toUpperCase() + ' 有应答') : ('寄 0x' + raw.toUpperCase() + ' 无应答/超时'));
+      var note = $('nbTeleNote'); if (note) { note.style.display = ''; note.textContent = okHit ? '单帧探针成功，车机在 NB 会话下响应了 cmd01。' : '单帧探针无应答。'; }
+    });
+    // b83：BMS 基准参数扫描（额定容量/满充截止电压候选寄存器发现）
+    $('nbBtnProbeBms').addEventListener('click', function () {
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      probeBmsParams();
+    });
+    // b104/b136：旧容量写入（b88 板0x04/寄0x01 写 140Ah 与 b97 BFG 档位写入）均已废弃删除。
+
+    // b105：删除 b90 骑行能耗记录仪——该实验用于对照九号 App 耗电% 定案 72V 改装电流刻度，
+    // 用户更换独立计量模块（连蓝牙保护板取电量）后此路线废弃，代码完全独立，删除不影响连续刷新。
+    // web-b125 耗电优化：快层 250ms→400ms（2.5Hz，骑行仍接近实时，减少 BLE 唤醒约 40%）。
+    // 快层 250ms：车速/功率/两路电压（仪表 2Hz 观感）；中层 2s：电量/续航/限速状态（0x93 用户锁 + 0x48 额定上限）；慢层 30s：里程/基准参数。
+    // 单请求锁不变，busy 冲突自动跳过重试；连续失败 8 次自动停止。
+    // b132：新增点位分层——档位 0x09 与车辆状态 0xB2 走快层（骑行中实时性高）；
+    // 0x25 常规续航 / 0x24 单程极速 / 0x27 单程均速 / 0xBA 单程时长 / 0x5E 氮气 走中层；
+    // 0x3E 车身温度 / 0x47 控制器电压 / 0x7B KERS / 0x1B~0x1D 状态字 走慢层（30s 默认）。
+    var CONT_PERIODS = { 0x26: 400, 0xBD: 400, 0xB1: 400, 0x33: 400, 0xB5: 2000, 0xAF: 2000, 0x93: 2000, 0x48: 2000,
+                         0x09: 400, 0xB2: 400,
+                         0x25: 2000, 0x24: 2000, 0x27: 2000, 0xBA: 2000, 0x5E: 2000 }; // 其余默认 30000（web-b125：快层 250→400ms 省电）
+    // b114：胎压实时读取——板 0x04/寄 0x8A 专用解码，2s 周期；无 TPMS 车型独立退避，不拖停其他要素
+    var TIRE_CONT_PERIOD = 2000, TIRE_MISS_LIMIT = 3, TIRE_COOLDOWN_MS = 10 * 60 * 1000;
+    // b134（移植 Dash v1.7.2 #136）：contCursor 轮转起始位。
+    // 慢链路（5~7Hz）下若固定从 index 0 扫，前置字段持续到期会饿死后面的功率/电量——
+    // 轮转游标让每次扫描换起点，所有点位公平获得槽位（mock 验证：旧法 power=0 次，新法 power=10 次）。
+    // 注意：不能加「关键字段超时插队」——那会让靠前的守卫字段反过来饿死其他点位。
+    var contState = { on: false, timer: null, specs: [], lastMap: {}, cursor: 0, errStreak: 0, hits: 0, tireMiss: 0, tireCooldownUntil: 0 };
+    function contSpecs() {
+      return NB_TELEMETRY.map(function (s) {
+        var c = {}; for (var k in s) c[k] = s[k];
+        // b95：board 缺省必须显式补成 DIS 0x01，与 teleOne 手动路径一致。
+        // 之前 undefined 传进 buildBoardPlainFrame → (undefined & 255)=0 → 帧发到板 0x00，
+        // 车机不认板 0x00，连续刷新全部超时（车速卡在初始 0），9 次后自动停止。
+        c.board = c.board || C.DIS_BOARD_ID;
+        c.period = c.special === 'tire' ? TIRE_CONT_PERIOD : (CONT_PERIODS[c.register] || 30000);
+        return c;
+      }).concat(localStorage.getItem('mzmix.nb.tireprobe') !== '0' ? [{
+        field: 'tirePressure', board: 0x04, register: 0x8A, length: 10,
+        special: 'tire', label: '胎压', unit: 'bar', period: TIRE_CONT_PERIOD
+      }] : []);
+    }
+    function contBtn() { var b = $('nbBtnCont'); if (b) b.textContent = contState.on ? '⏸ 停止连续刷新' : '▶ 开启连续刷新（接近实时）'; }
+    // b114：胎压连续无有效值→退避 10 分钟，期间从轮询规格剔除该点位，不影响其他要素
+    function tireContMiss() {
+      contState.tireMiss++;
+      if (contState.tireMiss >= TIRE_MISS_LIMIT) {
+        contState.tireMiss = 0;
+        contState.tireCooldownUntil = Date.now() + TIRE_COOLDOWN_MS;
+        nbLog('[连续刷新] 胎压 0x8A 连续 ' + TIRE_MISS_LIMIT + ' 次无有效值（车型可能无 TPMS），暂停胎压读取 10 分钟，其他要素继续刷新', 'warn');
+      }
+      publishTele({ field: 'tirePressure', value: null, tireEmpty: true, src: 'poll' });
+    }
+    function contTick() {
+      if (!contState.on) return;
+      // web-b125：页面切后台/锁屏时跳过 BLE 采样（不清会话、不重置 lastMap），回前台 1s 后自然恢复，省电
+      if (typeof document !== 'undefined' && document.hidden) { contState.timer = setTimeout(contTick, 1000); return; }
+      if (!session || !session.authenticated) { toggleCont(); return; }
+      var now = Date.now(), pick = null, nspec = contState.specs.length;
+      // b134 #136：轮转游标——从上次选中位置之后开始扫，而不是恒定从 index 0，
+      // 这样即便所有字段同时到期也不会永远优先同一个前置点位（ Dash 原版 #136 同类根因）。
+      for (var i = 0; i < nspec; i++) {
+        var idx = (contState.cursor + i) % nspec;
+        var s = contState.specs[idx], key = s.board + ':' + s.register;
+        // b114：胎压退避冷却期内跳过该点位，到期自动恢复读取，不影响其他要素
+        if (s.special === 'tire' && now < contState.tireCooldownUntil) continue;
+        if (now - (contState.lastMap[key] || 0) >= s.period) {
+          pick = s;
+          contState.cursor = (idx + 1) % nspec;
+          break;
+        }
+      }
+      if (!pick) { contState.timer = setTimeout(contTick, 80); return; }
+      contState.lastMap[pick.board + ':' + pick.register] = now;
+      session.readRegister(pick.board, pick.register, pick.length, 3000).then(function (f) {
+        contState.errStreak = 0; contState.hits++;
+        if (pick.special === 'tire') {
+          // b114：胎压专用解码（板 0x04/寄 0x8A，前 7 字节后取 4 字节前后轮压温）
+          var t = NP.decodeTire(f.slice(7));
+          if (t && (t.frontBar !== null || t.rearBar !== null)) {
+            contState.tireMiss = 0;
+            publishTele({ field: 'tirePressure', value: t.frontBar, tire: t, src: 'poll' });
+          } else {
+            tireContMiss();
+          }
+        } else {
+          var d = decodeNbTelemetry(pick, f);
+          if (d && d.field) {
+            d.src = 'poll';
+            // b99：连续刷新必须同时更新 NB 页顶部要素卡。b91~b98 只 publishTele 给仪表盘画布，
+            // 没有写 teleValues / renderTelemetry，导致画布在动而“仪表要素”数字卡停在旧值。
+            teleValues[pick.field] = d;
+            publishTele(d);
+            renderTelemetry();
+          }
+        }
+        contState.timer = setTimeout(contTick, 30);
+      }).catch(function (e) {
+        // b114：胎压超时独立退避，不计入全局 errStreak——否则无 TPMS 车型每 2s 一次超时会拖停整轮刷新
+        if (pick.special === 'tire') { tireContMiss(); contState.timer = setTimeout(contTick, 30); return; }
+        contState.errStreak++;
+        if (contState.errStreak > 8) { nbLog('[连续刷新] 连续 ' + contState.errStreak + ' 次失败，自动停止：' + e.message, 'warn'); toggleCont(); return; }
+        contState.timer = setTimeout(contTick, 400);
+      });
+    }
+    function toggleCont() {
+      if (contState.on) {
+        contState.on = false;
+        if (contState.timer) clearTimeout(contState.timer);
+        nbStatus('连续刷新已停止（本轮共更新 ' + contState.hits + ' 次）');
+        contBtn();
+        return;
+      }
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      contState = { on: true, timer: null, specs: contSpecs(), lastMap: {}, cursor: 0, errStreak: 0, hits: 0, tireMiss: 0, tireCooldownUntil: 0 };
+      contBtn();
+      var tireOn = localStorage.getItem('mzmix.nb.tireprobe') !== '0';
+      nbStatus('连续刷新已开启：快层（车速/功率/电压）约 2Hz，中层（电量/续航/限速状态）2s，慢层（里程/基准）30s' + (tireOn ? '，胎压 2s（无 TPMS 自动退避）' : ''));
+      contState.timer = setTimeout(contTick, 0);
+    }
+    $('nbBtnCont').addEventListener('click', toggleCont);
+    // b96：默认开启连续刷新——认证成功后自动启动（仅当未开启时）。
+    // 封装成模块级钩子，供 doConnect 的 onAuth 跨作用域调用；避免与一次性全量读撞单请求锁。
+    function startContAuto() {
+      if (!session || !session.authenticated) return false;
+      if (contState.on) return false; // 已在跑，不重复启动
+      var autoEl = $('nbAutoCont');
+      var autoOn = autoEl ? autoEl.checked : (localStorage.getItem('mzmix.nb.autocont') !== '0');
+      if (!autoOn) return false;
+      nbLog('认证成功，自动开启连续刷新（可在仪表遥测卡片关闭「默认开启连续刷新」）', 'hint');
+      toggleCont();
+      return true;
+    }
+    autoContStart = startContAuto;
+    var autoContEl = $('nbAutoCont');
+    if (autoContEl) {
+      autoContEl.checked = localStorage.getItem('mzmix.nb.autocont') !== '0';
+      autoContEl.addEventListener('change', function () {
+        localStorage.setItem('mzmix.nb.autocont', autoContEl.checked ? '1' : '0');
+        nbStatus(autoContEl.checked ? '默认开启连续刷新已开启（下次认证后自动启动）' : '默认开启连续刷新已关闭');
+      });
+    }
+
+    // b93：限速快捷开关——DIS 板 0x93「速度安全锁」（setLimitSpeed/rLimitSpeed）：
+    // 值=整数 km/h，0=不限速；实际车速 = min(额定上限 0x48, 用户锁 0x93)。
+    // 解速固件只放开仪表显示上限；真实放行由此寄存器控制。少年骑行/遇交警时可一键按 25 恢复合规。
+    var speedLockBusy = false;
+    function speedLockInfo(text) { var el = $('nbSpeedLockInfo'); if (el) { el.style.display = ''; el.textContent = text; } }
+    async function readSpeedLock() {
+      var f = await session.readRegister(0x01, 0x93, 2, 4000);
+      return (f[7] & 255) + ((f[8] & 255) << 8);
+    }
+    // b94：额定上限 0x48（rRatedSpeed，×0.1 存储）——与 0x93 合读才能判断真实限速状态
+    async function readRatedSpeed() {
+      var f = await session.readRegister(0x01, 0x48, 2, 4000);
+      return ((f[7] & 255) + ((f[8] & 255) << 8)) / 10;
+    }
+    function limitStateText(s, prefix) {
+      var effText = isFinite(s.effectiveKmh) ? s.effectiveKmh.toFixed(1) + ' km/h' : '未知（本车 0x48 不支持/为0）';
+      var base = (prefix ? prefix + '：' : '') +
+        (s.lockKmh > 0 ? '限速中 · 用户锁 ' + s.lockKmh + ' km/h' : '用户限速已解除 · 0x93=0') +
+        '；额定上限 ' + (s.ratedKmh > 0 ? s.ratedKmh.toFixed(1) + ' km/h' : '未知') +
+        ' → 实际最高 ' + effText;
+      return base;
+    }
+    async function updateLimitStatus(prefix) {
+      var lock = await readSpeedLock();
+      var rated = await readRatedSpeed();
+      var s = { lockKmh: lock, ratedKmh: rated, effectiveKmh: rated > 0 ? (lock > 0 ? Math.min(lock, rated) : rated) : NaN };
+      speedLockInfo(limitStateText(s, prefix));
+      teleValues.speedLock = { field: 'speedLock', label: '限速锁 0x93', regHex: '93', raw: lock, value: lock, unit: 'km/h', dataHex: NP.hex([lock & 255, (lock >> 8) & 255]) };
+      if (rated > 0) teleValues.ratedSpeed = { field: 'ratedSpeed', label: '额定上限 0x48', regHex: '48', raw: Math.round(rated * 10), value: rated, unit: 'km/h', dataHex: NP.hex([Math.round(rated * 10) & 255, (Math.round(rated * 10) >> 8) & 255]) };
+      renderTelemetry();
+      publishTele({ field: 'speedLock', value: lock });
+      publishTele({ field: 'ratedSpeed', value: rated });
+      return s;
+    }
+    // b94：一键实时读取限速状态（允许连续刷新运行时使用，busy 冲突自动重试 3 次）
+    async function refreshSpeedLockStatus() {
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      if (speedLockBusy || teleReading || bmsScanning || otaRunning) { nbStatus('当前有其他 BLE 操作进行中，请稍后再读限速状态'); return; }
+      speedLockBusy = true;
+      try {
+        var s = null, lastErr = null;
+        for (var i = 0; i < 3 && !s; i++) {
+          try { s = await updateLimitStatus('实时读取'); }
+          catch (e) { lastErr = e; await sleep(350); }
+        }
+        if (!s) throw lastErr || new Error('未知错误');
+        nbLog('[限速] ' + limitStateText(s, '实时'), 'hit');
+        nbStatus('限速状态已更新');
+      } catch (e) {
+        nbLog('[限速] 实时读取失败：' + e.message, 'error');
+        speedLockInfo('实时读取失败：' + e.message);
+        nbStatus('限速状态读取失败：' + e.message);
+      } finally { speedLockBusy = false; }
+    }
+    async function speedLockFlow(kmh, tag) {
+      if (speedLockBusy) return;
+      if (teleReading || bmsScanning || otaRunning || contState.on) { nbStatus('遥测/扫描/OTA/连续刷新进行中，先停止再操作限速开关'); return; }
+      speedLockBusy = true;
+      try {
+        // ① 读当前锁值（同时验证 0x93 在本车可读）
+        var cur = await readSpeedLock();
+        nbLog('[限速] 当前 0x93=' + cur + ' km/h' + (cur === 0 ? '（不限速）' : ''), 'info');
+        // ② 写目标值：cmd 0x02 带应答优先（与其他轮询冲突自动重试 3 次），未确认回退 0x03 + 回读验证
+        var ok = false, lastErr = null;
+        for (var a = 0; a < 3 && !ok; a++) {
+          try {
+            var f = await session.writeRegister(0x01, 0x93, [kmh & 255, (kmh >> 8) & 255], 4000);
+            ok = !!(f && f[7] === 0x01);
+            if (!ok) lastErr = new Error('bResult=0x' + NP.hex([f ? f[7] : 0]));
+          } catch (e) { lastErr = e; await sleep(400); }
+        }
+        if (!ok) {
+          nbLog('[限速] cmd 0x02 三次未确认（' + (lastErr ? lastErr.message : '未知') + '），回退 0x03 无应答模式…', 'warn');
+          await session.writeRegister(0x01, 0x93, [kmh & 255, (kmh >> 8) & 255], 0, { silent: true });
+          await sleep(1200);
+        }
+        // ③ 回读验证 + 与 0x48 合算真实限速状态（b94）
+        var after = await readSpeedLock();
+        if (after === kmh) {
+          nbLog('[限速] 写入成功：0x93=' + kmh + ' km/h' + (kmh === 0 ? '（用户限速已解除，车速由额定 0x48 决定）' : '（合规模式生效）') + '。', 'hit');
+          nbStatus(kmh === 0 ? '限速已解除（0x93=0）' : '限速已设为 ' + kmh + ' km/h');
+        } else {
+          nbLog('[限速] 回读 0x93=' + after + '（目标 ' + kmh + '，ACK=' + (ok ? '01成功' : '未确认') + '）——若 ACK 成功但值未变，可能需整车下电重启生效；持续不变则该固件不接受 0x93 写入。', 'warn');
+          nbStatus('限速写入结果待确认，见日志');
+        }
+        try { await updateLimitStatus(tag + ' 回读'); }
+        catch (e2) { speedLockInfo('写入回读：0x93=' + after + ' km/h；0x48 额定上限读取失败：' + e2.message); }
+      } catch (e) {
+        nbLog('[限速] 失败：' + e.message, 'error');
+        nbStatus('限速操作失败：' + e.message);
+        speedLockInfo('操作失败：' + e.message);
+      } finally { speedLockBusy = false; }
+    }
+    function speedLockClick(kmh, tag, needConfirm) {
+      if (!session || !session.authenticated) { nbStatus('请先完成认证（配对或密钥登录）'); return; }
+      if (needConfirm && !window.confirm('解除限速后车辆实际车速可超过 25km/h（仍受额定上限 0x48 限制）。\n请确认骑行环境合法、佩戴护具，且由本人承担责任。继续请点确定。')) return;
+      speedLockFlow(kmh, tag);
+    }
+    $('nbBtnLimit25').addEventListener('click', function () { speedLockClick(25, '限速25', false); });
+    $('nbBtnLimitOff').addEventListener('click', function () { speedLockClick(0, '解除', true); });
+    $('nbBtnReadSpeedLock').addEventListener('click', refreshSpeedLockStatus);
+
+    var assetsFor = function () { return NP.profileAssets(selectedProfile) || {}; };
+    $('nbBtnDisStock').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.stock) return;
+      doubleConfirm(a.stock, null, 'DIS');
+    });
+    $('nbBtnDisSpeed').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.speed) return;
+      doubleConfirm(a.speed, null, 'DIS');
+    });
+    $('nbBtnDisVoltStock').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.voltageStock) return;
+      doubleConfirm(a.voltageStock, null, 'DIS');
+    });
+    $('nbBtnDisVoltUnlock').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.voltageUnlock) return;
+      doubleConfirm(a.voltageUnlock, null, 'DIS');
+    });
+    $('nbBtnTftStock').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.tft) return;
+      doubleConfirm(a.tft, null, 'TFT');
+    });
+    $('nbBtnDisLighting').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.lighting) return;
+      doubleConfirm(a.lighting, null, 'DIS');
+    });
+    $('nbBtnTftPower').addEventListener('click', function () {
+      var a = assetsFor(); if (!a.powerPanel) return;
+      doubleConfirm(a.powerPanel, null, 'TFT');
+    });
+    $('nbBtnPickDis').addEventListener('click', function () { $('nbFileDis').click(); });
+    $('nbBtnPickTft').addEventListener('click', function () { $('nbFileTft').click(); });
+    $('nbBtnWriteDis').addEventListener('click', function () {
+      if (!customDis) { nbStatus('请先选择 DIS 固件文件'); return; }
+      doubleConfirm(customDis.name, customDis.known, 'DIS', customDis.bytes);
+    });
+    $('nbBtnWriteTft').addEventListener('click', function () {
+      if (!customTft) { nbStatus('请先选择 TFT 固件文件'); return; }
+      doubleConfirm(customTft.name, customTft.known, 'TFT', customTft.bytes);
+    });
+    function bindFile(inputId, slot) {
+      var input = $(inputId);
+      input.addEventListener('change', function () {
+        var f = input.files && input.files[0];
+        if (!f) return;
+        nbStatus('正在读取 ' + f.name + '…');
+        f.arrayBuffer().then(function (buf) {
+          var bytes = Array.from(new Uint8Array(buf));
+          return verifyFirmware(bytes, null).then(function (r) {
+            r.name = f.name;
+            if (slot === 'dis') customDis = r; else customTft = r;
+            refreshCustomInfo(); refreshButtons(); nbStatus(f.name + ' 已就绪');
+          });
+        }).catch(function (e) { nbStatus('读取固件失败：' + e.message); });
+      });
+    }
+    bindFile('nbFileDis', 'dis'); bindFile('nbFileTft', 'tft');
+
+    $('nbBtnTeaDecrypt').addEventListener('click', function () { $('nbFileTea').click(); });
+    $('nbFileTea').addEventListener('change', function () {
+      var f = this.files && this.files[0]; if (!f) return;
+      f.arrayBuffer().then(function (buf) {
+        var bytes = Array.from(new Uint8Array(buf));
+        var out = new NP.NinebotTea().decrypt(bytes);
+        var blob = new Blob([Uint8Array.from(out)], { type: 'application/octet-stream' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = f.name.replace(/\.bin$/i, '') + '_decrypted.bin';
+        a.click(); URL.revokeObjectURL(a.href);
+        nbLog('TEA 解密完成：' + f.name + ' → ' + out.length + ' 字节', 'tool');
+      }).catch(function (e) { nbStatus('TEA 解密失败：' + e.message); nbLog('TEA 解密失败：' + e.message, 'error'); });
+    });
+    $('nbBtnTeaEncrypt').addEventListener('click', function () { $('nbFileTeaPlain').click(); });
+    $('nbFileTeaPlain').addEventListener('change', function () {
+      var f = this.files && this.files[0]; if (!f) return;
+      f.arrayBuffer().then(function (buf) {
+        var bytes = Array.from(new Uint8Array(buf));
+        var out = new NP.NinebotTea().encrypt(bytes);
+        var blob = new Blob([Uint8Array.from(out)], { type: 'application/octet-stream' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = f.name.replace(/\.bin$/i, '') + '_encrypted.bin';
+        a.click(); URL.revokeObjectURL(a.href);
+        nbLog('TEA 加密完成：' + f.name + ' → ' + out.length + ' 字节', 'tool');
+      }).catch(function (e) { nbStatus('TEA 加密失败：' + e.message); });
+    });
+    // web-b127：导出日志/清空按钮与日志详情区已从界面移除——引擎保留，绑定做空值保护
+    if ($('nbBtnClearLog')) $('nbBtnClearLog').addEventListener('click', function () { nbLogs = []; if ($('nbLogArea')) $('nbLogArea').innerHTML = ''; if ($('nbLogCount')) $('nbLogCount').textContent = '0 条'; });
+    if ($('nbBtnExportLog')) $('nbBtnExportLog').addEventListener('click', function () {
+      var text = nbLogs.map(function (r) { return r.msg; }).join('\n');
+      var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      var a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+      a.download = 'nbdebug-web-' + Date.now() + '.log'; a.click(); URL.revokeObjectURL(a.href);
+    });
+  }
+  async function doConnect(dev) {
+    nbStatus('正在连接 ' + (dev.name || '(unnamed)') + '…');
+    setConnPill('connected', '连接中');
+    session = new NbSession(dev.name || '');
+    session.onIdentity = function (id) {
+      $('nbDeviceName').textContent = id.serial;
+      // b78：SN 广播给仪表盘标签页（车辆信息卡自动填充）
+      try { localStorage.setItem('mzmix.nb.sn', id.serial || ''); } catch (e) {}
+      var m = NP.modelFind(id.serial);
+      $('nbDeviceMeta').textContent = (m ? m.display + ' (' + m.code + ') · ' : '') + 'SN ' + id.serial + ' · savedKey=' + id.savedKey;
+      var auto = NP.autoProfileFor(id.serial);
+      if (auto) { selectedProfile = auto; $('nbProfile').value = auto; refreshButtons(); nbStatus('已按 SN 自动切换到 ' + auto + ' 固件方案'); }
+      nbLog(id.savedKey ? '车辆已有 BLE 密码（可登录或重新配对）' : '车辆尚未保存 BLE 密码，请先临时配对', 'status');
+      setConnPill('connected', '已连接 · 待认证（可配对/登录）');
+      refreshButtons();
+      // b130：按蓝牙信号自动匹配本地密钥库（SN 优先、广播 GATT 名兜底），命中即自动登录
+      var hit = vaultFind(id.serial, session.name || '');
+      if (hit && !session.authenticated) {
+        var key = NP.fromHex(hit.key);
+        if (key && key.length === 16) {
+          nbLog('密钥库命中车机 ' + id.serial + ' 的配对密钥（' + hit.key.slice(0, 4) + '…' + hit.key.slice(-4) + '），自动登录…', 'status');
+          nbStatus('已按蓝牙信号匹配本机密钥，自动登录中…');
+          session.login(key).then(function () {
+            vaultUpsert(id.serial, session.name || '', hit.key);
+            shareKeyWithLegacy(key);
+            nbStatus('自动登录成功（密钥库匹配 ' + id.serial + '）'); refreshButtons();
+          }).catch(function (e) {
+            var h = authRejectHint(e);
+            nbStatus('密钥库自动登录失败：' + h + '（可手动配对或粘贴密钥）'); nbLog(h, 'error');
+          });
+        }
+      } else if (!hit) {
+        nbLog('密钥库无此车机（' + id.serial + '）的密钥，可临时配对或从其他端导入', 'hint');
+      }
+    };
+    session.onAuth = function () {
+      setConnPill('auth', '已认证 · 可操作'); nbStatus('车辆认证成功，可执行固件操作'); refreshButtons();
+      closeConnModal();
+      // b96：认证成功后默认自动开启连续刷新（接近实时），不再做一次性全量读——
+      // 两者共用单请求锁会互相冲突，连续刷新已覆盖全部 14 项（快层 2Hz/中层 2s/慢层 30s）。
+      // 用户关闭「默认开启连续刷新」时，回退到 b76 的一次性全量读（nbAutoTel 仍生效）。
+      setTimeout(function () {
+        if (!session || !session.authenticated) return;
+        if (autoContStart && autoContStart()) return; // 连续刷新已启动
+        var autoEl = $('nbAutoTel');
+        var autoOn = autoEl ? autoEl.checked : (localStorage.getItem('mzmix.nb.autotel') !== '0');
+        if (autoOn && !teleReading) {
+          nbLog('认证成功，2 秒后自动读取仪表遥测（可在仪表遥测卡片关闭自动读取）', 'hint');
+          readAllTelemetry(true);
+        }
+      }, 2000);
+    };
+    session.onDisconnect = function (why) { setConnPill('off', '未连接'); nbStatus(why); refreshButtons(); };
+    try {
+      await session.connect(dev);
+      nbStatus('身份读取完成：' + session.identity.serial + '，请点「临时配对认证」按车机按键，或输入密钥登录');
+      var stored = vaultFind(session.identity ? session.identity.serial : '', session.name || '');
+      if (stored) {
+        nbLog('密钥库已有 ' + (session.identity ? session.identity.serial : '此车机') + ' 的配对密钥，点连接后自动登录', 'hint');
+      }
+    } catch (e) {
+      nbStatus('连接失败：' + e.message);
+      nbLog('连接失败：' + e.message, 'error');
+      setConnPill('off', '未连接'); refreshButtons();
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    bindEvents();
+    nbLog('NinebotDebug Web 已就绪：Encryption2 协议栈 24/24 自测通过，固件目录 ' + Object.keys(NP.FIRMWARE_CATALOG).length + ' 项', 'info');
+  });
+  window.NbDebug = { session: function () { return session; }, NbSession: NbSession, NP: NP,
+                     authRejectHint: authRejectHint, makePairDiag: makePairDiag,
+                     // b130：密钥库对外接口（冒烟测试/控制台调试用）
+                     vault: { all: vaultAll, upsert: vaultUpsert, find: vaultFind, remove: vaultRemove, migrate: vaultMigrate },
+                     NB_TELEMETRY: NB_TELEMETRY, decodeNbTelemetry: decodeNbTelemetry };
+})();

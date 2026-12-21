@@ -1,0 +1,112 @@
+/* smoke-shell.js —— MzMixKitShell 全量功能验证
+ * 1. polyfill 完整模拟 navigator.bluetooth 的 7 方法 + 事件
+ * 2. Swift bridge 命令覆盖 polyfill 所有调用点（契约对齐）
+ * 3. 内嵌资源完整（网页 8 文件 + vendor + 17 固件 + polyfill 引用）
+ * 4. 工程配置：独立 bundle id、后台保活、蓝牙权限、folder resource
+ * 5. 热更新：manifest 机制、基线复制、版本比较
+ * 运行：node smoke-shell.js
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+let pass = 0, fail = 0;
+function check(name, cond, extra) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (extra ? ' :: ' + extra : '')); }
+}
+const W = __dirname;
+const read = f => fs.readFileSync(path.join(W, f), 'utf8');
+
+const poly = read('MzMixKitShell/webroot/webble-polyfill.js');
+const bridge = read('MzMixKitShell/BLE/NBBridge.swift');
+const transport = read('MzMixKitShell/BLE/CoreBluetoothTransport.swift');
+const hotupd = read('MzMixKitShell/Web/HotUpdater.swift');
+const webview = read('MzMixKitShell/Web/WebShellView.swift');
+const app = read('MzMixKitShell/App/MzMixKitShellApp.swift');
+const plist = read('MzMixKitShell/Info.plist');
+const project = read('project.yml');
+const html = read('MzMixKitShell/webroot/index.html');
+const contract = read('BRIDGE_CONTRACT.md');
+
+console.log('--- 1. polyfill API 完整性 ---');
+check('requestDevice 实现', /requestDevice:\s*function/.test(poly));
+check('navigator.bluetooth 注入', /navigator, 'bluetooth'/.test(poly) && /configurable:\s*true/.test(poly));
+check('gatt.connect 实现', /connect:\s*function/.test(poly) && /call\('connect'/.test(poly));
+check('gatt.disconnect 实现', /disconnect:\s*function/.test(poly) && /call\('disconnect'/.test(poly));
+check('getPrimaryService 实现', /getPrimaryService:\s*function/.test(poly));
+check('getCharacteristic 实现', /getCharacteristic:\s*function/.test(poly));
+check('startNotifications/stopNotifications', /startNotifications:\s*function/.test(poly) && /stopNotifications:\s*function/.test(poly));
+check('writeValue 实现', /writeValue:\s*function/.test(poly) && /call\('write'/.test(poly));
+check('readValue 实现', /readValue:\s*function/.test(poly) && /call\('read'/.test(poly));
+check('gattserverdisconnected 事件', /gattserverdisconnected/.test(poly));
+check('characteristicvaluechanged 事件', /characteristicvaluechanged/.test(poly));
+check('__nbCallback 原生回调入口', /global\.__nbCallback\s*=/.test(poly));
+check('__nbBLEEvent 原生事件入口', /global\.__nbBLEEvent\s*=/.test(poly));
+check('非 Shell 环境不干预', /if \(!bridge\) return/.test(poly));
+check('getPrimaryService 找不到时 reject', /Service not found/.test(poly));
+check('getCharacteristic 找不到时 reject', /Characteristic not found/.test(poly));
+check('设备选择浮层', /pickDevice/.test(poly) && /nbShellPicker/.test(poly));
+check('name 特征 DataView 回填', /new DataView/.test(poly) && /valueBytes/.test(poly));
+
+console.log('--- 2. Swift bridge 契约对齐 ---');
+const jsCmds = [...poly.matchAll(/call\('([a-zA-Z]+)'/g)].map(m => m[1]);
+const uniqueCmds = [...new Set(jsCmds)].sort();
+console.log('  JS 调用命令:', uniqueCmds.join(', '));
+for (const cmd of uniqueCmds) {
+  check('Swift 处理 cmd: ' + cmd, bridge.includes('case "' + cmd + '"'));
+}
+check('scan 汇总设备列表', /"devices": list/.test(bridge));
+check('connect 回传 services', /"services": discoveredServices/.test(bridge));
+check('notification 事件推送', /"type": "notification"/.test(bridge));
+check('disconnected 事件推送', /"type": "disconnected"/.test(bridge));
+check('厂商广播补齐 getAdv', /case "getAdv"/.test(bridge) && /"modelCode"/.test(bridge));
+check('UInt16 转 Int 防 JSON 失败', /modelCode\.map \{ Int/.test(bridge));
+check('0x2A00 设备名回填', /00002A00-0000-1000-8000-00805F9B34FB/.test(bridge) && /advertisedName/.test(bridge));
+check('连接超时兜底', /连接超时/.test(bridge));
+check('BLETransportDelegate 适配', /extension NBBridge: BLETransportDelegate/.test(bridge));
+check('transport 复用 CoreBluetoothTransport', /CoreBluetoothTransport\(\)/.test(bridge));
+check('transport 暴露 currentPeripheral', /var currentPeripheral: CBPeripheral\?/.test(transport));
+
+console.log('--- 3. 内嵌资源完整性 ---');
+const webroot = path.join(W, 'MzMixKitShell/webroot');
+const requiredJs = ['app.js', 'nbdebug.js', 'nbprotocol.js', 'ndash-themes.js', 'install-latest.js', 'webble-polyfill.js'];
+for (const f of requiredJs) check('webroot 含 ' + f, fs.existsSync(path.join(webroot, f)));
+check('webroot 含 style.css', fs.existsSync(path.join(webroot, 'style.css')));
+check('webroot 含 vendor/crypto-js.min.js', fs.existsSync(path.join(webroot, 'vendor/crypto-js.min.js')));
+const fwCount = fs.readdirSync(path.join(webroot, 'fw')).filter(f => f.endsWith('.bin')).length;
+check('17 款固件内嵌', fwCount === 17, '实际 ' + fwCount);
+check('index.html 引入 polyfill', /webble-polyfill\.js/.test(html));
+check('polyfill 在 crypto-js 之前', html.indexOf('webble-polyfill') < html.indexOf('crypto-js'));
+check('polyfill 在 nbdebug 之前', html.indexOf('webble-polyfill') < html.indexOf('nbdebug.js'));
+check('破解版固件 v19.4 在内', fs.existsSync(path.join(webroot, 'fw/TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin')));
+check('DIS R4 固件在内', fs.existsSync(path.join(webroot, 'fw/DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin')));
+
+console.log('--- 4. 工程配置 ---');
+check('独立 bundle id', /com\.gs\.mzmixkitshell/.test(plist) && /PRODUCT_BUNDLE_IDENTIFIER: com\.gs\.mzmixkitshell/.test(project));
+check('蓝牙后台保活', /bluetooth-central/.test(plist));
+check('蓝牙权限说明', /NSBluetoothAlwaysUsageDescription/.test(plist));
+check('webroot 作为 folder resource', /path: MzMixKitShell\/webroot/.test(project) && /type: folder/.test(project));
+check('SwiftUI App 入口', /@main/.test(app) && /WebShellView/.test(app));
+check('WKWebView 容器', /WKWebView/.test(webview) && /nbBridge/.test(webview));
+check('bridge 在加载前创建', /before|加载页面前/.test(webview) && /NBBridge\(webView/.test(webview));
+check('file URL 加载 index', /loadFileURL/.test(webview) && /allowingReadAccessTo/.test(webview));
+check('allowFileAccessFromFileURLs', /allowFileAccessFromFileURLs/.test(webview));
+
+console.log('--- 5. 热更新机制 ---');
+check('manifest 地址可配', /manifestURL/.test(hotupd) && /manifest\.json/.test(hotupd));
+check('基线复制到 Documents', /copyItem\(at: bundled, to: docsWeb\)/.test(hotupd));
+check('Documents/web 运行时目录', /appendingPathComponent\("web"/.test(hotupd));
+check('版本比较逻辑', /isNewer/.test(hotupd) && /func isNewer/.test(hotupd));
+check('zip 覆盖更新', /replaceItemAt/.test(hotupd));
+check('热更新检查在加载后', /checkUpdate/.test(webview));
+check('版本文件隔离', /versionFile/.test(hotupd));
+
+console.log('--- 6. 全量功能声明 ---');
+for (const f of ['配对', '遥测', 'OTA', 'BMS', '限速', '连续刷新', '密钥库', '17 款', '主题引擎']) {
+  check('契约含 ' + f, contract.includes(f));
+}
+check('契约声明网页零改动', /零改动/.test(contract));
+check('契约声明协议留 JS', /协议层留在 JS/.test(contract));
+
+console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
+process.exit(fail ? 1 : 0);

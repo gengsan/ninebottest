@@ -1,0 +1,141 @@
+name: Build MzMixKitShell Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'Shell/**'
+      - '.github/workflows/build-shell.yml'
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'Shell/**'
+
+permissions:
+  contents: write
+
+# 注意：本 workflow 假设 Shell 工程源码位于仓库根 Shell/ 目录，与 MzMixKit 主工程并存。
+# 产物：dist/MzMixKitShell-unsigned.ipa + shell-apps.json（独立更新源，bundle id com.gs.mzmixkitshell）。
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: Shell
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Select Xcode with working iOS SDK
+        run: |
+          sdk_ok() {
+            local p="$1"
+            [ -d "$p" ] || return 1
+            sudo xcode-select -s "$p" 2>/dev/null || return 1
+            local sdk
+            sdk=$(xcrun --sdk iphoneos --show-sdk-path 2>/dev/null) || return 1
+            [ -d "$sdk" ] || return 1
+            echo "  SDK OK: $(xcodebuild -version | head -1)"
+            return 0
+          }
+          for app in /Applications/Xcode.app /Applications/Xcode_16.4.app \
+                     /Applications/Xcode_16.3.app /Applications/Xcode_16.2.app; do
+            if sdk_ok "$app"; then break; fi
+          done
+          xcodebuild -version
+
+      - name: Stamp build number
+        run: |
+          set -euo pipefail
+          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' MzMixKitShell/Info.plist)
+          FEED_BUILD=$(python3 -c "import json; print(json.load(open('shell-apps.json'))['apps'][0]['versions'][0].get('build', 0))")
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${FEED_BUILD}" MzMixKitShell/Info.plist
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "FEED_BUILD=$FEED_BUILD" >> "$GITHUB_ENV"
+
+      - name: Build (device, unsigned)
+        run: |
+          xcodebuild -project MzMixKitShell.xcodeproj \
+            -scheme MzMixKitShell -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" PROVISIONING_PROFILE_SPECIFIER="" build
+
+      - name: Pack IPA
+        run: |
+          set -euo pipefail
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
+          test -n "$APP"
+          # 防呆：webroot 内嵌资源必须齐全（网页 6 JS + polyfill + vendor + 17 固件）
+          test -f "$APP/webroot/index.html" || { echo "ERROR: webroot/index.html missing"; exit 1; }
+          test -f "$APP/webroot/webble-polyfill.js" || { echo "ERROR: polyfill missing"; exit 1; }
+          test -f "$APP/webroot/vendor/crypto-js.min.js" || { echo "ERROR: crypto-js missing"; exit 1; }
+          EXP=$(find MzMixKitShell/webroot/fw -maxdepth 1 -name '*.bin' | wc -l | tr -d ' ')
+          GOT=$(find "$APP/webroot/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
+          echo "embedded firmware: $GOT (expected $EXP)"
+          [ "$EXP" -ge 1 ] && [ "$GOT" -eq "$EXP" ] || { echo "ERROR: firmware count mismatch"; exit 1; }
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa && zip -qry ../MzMixKitShell-unsigned.ipa Payload && cd ../..
+          shasum -a 256 build/MzMixKitShell-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MzMixKitShell-unsigned-ipa
+          path: Shell/build/MzMixKitShell-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish to source feed
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          cp build/MzMixKitShell-unsigned.ipa ../dist/MzMixKitShell-unsigned.ipa
+          SIZE=$(stat -f%z ../dist/MzMixKitShell-unsigned.ipa)
+          SHA=$(shasum -a 256 ../dist/MzMixKitShell-unsigned.ipa | awk '{print $1}')
+          BUILD_NUM=${FEED_BUILD:-1}
+          DATE_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 - "$SIZE" "$BUILD_NUM" "$DATE_ISO" "$SHA" <<'PY'
+import json, sys, os
+size, build, date_iso, sha = sys.argv[1:5]
+p = "shell-apps.json"
+src = json.load(open(p, encoding="utf-8"))
+app = next(a for a in src["apps"] if a["bundleIdentifier"] == "com.gs.mzmixkitshell")
+ver = app["versions"][0]
+ver["version"] = os.environ.get("APP_VERSION", ver["version"])
+ver["build"] = int(build)
+ver["size"] = int(size)
+ver["date"] = date_iso
+ver["sha256"] = sha
+ver["downloadURL"] = (
+    "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa"
+)
+json.dump(src, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print("shell feed updated:", ver["version"], "build", ver["build"])
+PY
+
+      - name: Commit source feed back
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          cd ..
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/MzMixKitShell-unsigned.ipa Shell/shell-apps.json
+          if git diff --cached --quiet; then echo "No feed changes"; else
+            git commit -m "chore: publish Shell IPA to source feed [skip ci]"
+            git push origin HEAD:main
+          fi

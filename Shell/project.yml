@@ -1,0 +1,34 @@
+name: MzMixKitShell
+options:
+  bundleIdPrefix: com.gs
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+settingGroups:
+  app:
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    PRODUCT_BUNDLE_IDENTIFIER: com.gs.mzmixkitshell
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: iphoneos iphonesimulator
+    INFOPLIST_FILE: MzMixKitShell/Info.plist
+    SWIFT_VERSION: "5.9"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+targets:
+  MzMixKitShell:
+    type: application
+    platform: iOS
+    sources:
+      - path: MzMixKitShell
+        excludes:
+          - Info.plist
+          - webroot
+      # 网页资源 + 17 固件作为 folder reference 内嵌（首次启动复制到 Documents）。
+      - path: MzMixKitShell/webroot
+        type: folder
+    settings:
+      groups: [app]
+    entitlements:
+      path: MzMixKitShell/MzMixKitShell.entitlements
+      properties: {}

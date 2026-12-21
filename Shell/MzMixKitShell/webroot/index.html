@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MzMixKit Web Console · NB 蓝牙控制台</title>
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<link rel="stylesheet" href="style.css?v=web-b137">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <!-- web-b127：装最新版入口已移除（不再做界面更新提示）；连接车辆按钮移入下方设备卡右侧 -->
+    <span class="info-tip" tabindex="0" role="button" aria-label="平台提示" data-tip="Web Bluetooth 支持桌面 Chrome / Edge、安卓 Chrome，以及 iPhone/iPad 上的 Bluefy 等 Web BLE 浏览器（需 HTTPS）。">ⓘ</span>
+  </header>
+
+  <!-- ============ NinebotDebug（b79：仪表要素并入本页签，NB 蓝牙通道直读驱动） ============ -->
+  <section class="view active" id="view-nbdebug">
+    <div class="nb-device-card">
+      <div class="nb-device-icon">NB</div>
+      <div class="nb-device-text">
+        <div class="nb-k">当前设备</div>
+        <div class="nb-device-name" id="nbDeviceName">等待连接车辆</div>
+        <div class="nb-device-meta" id="nbDeviceMeta">扫描后显示车辆信息</div>
+      </div>
+      <span class="nb-pill nb-pill-off" id="nbConnPill">未连接</span>
+      <!-- web-b127：连接车辆按钮从顶栏移入本卡右侧（绝对定位漂浮） -->
+      <button class="pill pill-connect nb-connect-float" id="nbBtnConnOpen" title="打开连接与认证">🔌 连接车辆</button>
+    </div>
+
+    <div class="nb-status-card" id="nbStatusCard" style="display:none">
+      <div class="nb-ota" id="nbOtaGroup" style="display:none">
+        <div class="nb-ota-head"><span id="nbOtaFile">firmware.bin</span><strong id="nbOtaPct">0%</strong></div>
+        <div class="nb-ota-track"><div class="nb-ota-bar" id="nbOtaBar"></div></div>
+        <div class="nb-ota-stage" id="nbOtaStage">准备写入</div>
+      </div>
+    </div>
+
+    <div class="dash-wrap" id="dashWrap">
+      <canvas id="dashCanvas" width="848" height="480"></canvas>
+    </div>
+    <!-- web-b127：删除仪表下方重复的 8 张 stat-cards（对齐 IPA b70）——drawInfoLayer 已画全部要素，下方「仪表遥测」nbTeleGrid 保留带寄存器 raw 的调试明细 -->
+    <div class="card dash-controls">
+      <h2>NinebotDash 主题仪表 <span class="tag">20 套主题 · 14 官方 + 6 社区 · 数据由 NB 遥测驱动</span></h2>
+      <div class="theme-quick" id="themeQuick">
+        <button class="tq-btn tq-day" id="tqDay" type="button">☀ 白天</button>
+        <button class="tq-btn tq-night" id="tqNight" type="button">☾ 夜间</button>
+        <span class="tq-recent" id="tqRecent"></span>
+      </div>
+      <!-- web-b127：主题下拉与信息密度下拉已移除——主题切换走缩略图墙，信息密度固定「丰富」 -->
+      <div class="theme-thumbs" id="themeThumbs"></div>
+      <div class="btn-row" style="margin-top:8px">
+        <button id="btnDemo" class="btn btn-accent">▶ 模拟骑行</button>
+        <button id="btnGpsFallback" class="btn">启用 GPS 测速兜底</button>
+      </div>
+      <label class="radio" style="margin-top:6px"><input type="checkbox" id="ndashFull"> 全要素遥测（单程里程，默认关闭以免拖慢核心轮询）</label>
+      <label class="radio" style="margin-top:6px" id="rangeModeRow">
+        <input type="radio" name="rangeMode" id="rangeModePrecise" value="precise" checked> 续航口径：精准（0xAF 动态）
+        <input type="radio" name="rangeMode" id="rangeModeStandard" value="standard" style="margin-left:10px"> 常规（0x25 预估）
+      </label>
+      <div class="hint" id="gpsStatus">GPS：未启用</div>
+      <div class="hint ndash-info" id="ndashInfo">主题移植自 zyfzsi/NinebotDash v1.6.6（GPL-3.0），仪表要素由本页 NB 会话 cmd 0x01 直读驱动；投屏/全屏按需求已移除。</div>
+    </div>
+
+    <div class="nb-grid">
+      <div class="card">
+        <h2>仪表遥测 <span class="tag">NB 通道直读 · cmd 0x01 探针</span></h2>
+        <div class="hint">在已认证的 Encryption2 会话内，用 cmd 0x01 读 DIS 板（0x01）寄存器，绕开老协议 AUTH 方言。逐项单帧读取，读到的要素实时渲染到本页签顶部仪表盘。</div>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="nbBtnReadTelemetry" disabled>读取全部要素</button>
+          <button class="btn" id="nbBtnReadOnce" disabled>单帧探针</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="nbBtnProbeBms" disabled>扫描 BMS 基准参数（额定容量/截止电压探测）</button>
+        </div>
+        <div class="hint">扫描主板 0x04 基础段与 DIS 0x01 参数/扩展段共 58 个寄存器：车机的额定容量（Ah）、满充截止电压等基准参数大概率存在 BMS 侧寄存器里，但 NB 新协议未公开地址——此扫描把所有有应答的寄存器原始值连同候选解读（电压?/容量?/温度?）写入运行记录，供离线定标。全程约 20-40s，期间请勿操作其他固件功能。</div>
+        <label class="field" style="margin-top:8px;display:flex;align-items:center;gap:8px"><input type="checkbox" id="nbAutoTel" checked style="width:auto"><span>认证成功后自动读取遥测（默认开启，实测 NB 通道可回 cmd01）</span></label>
+        <label class="field" style="margin-top:8px;display:flex;align-items:center;gap:8px"><input type="checkbox" id="nbTireProbe" checked style="width:auto"><span>胎压实时读取：连续刷新每 2s 读板 0x04 寄 0x8A，读数自动上仪表（默认开启；无 TPMS 车型连续 3 次无值后自动退避 10 分钟，不影响其他要素）</span></label>
+        <label class="field" style="margin-top:8px"><span>单帧探针寄存器（hex）</span><input id="nbRegHex" value="B5" spellcheck="false" style="width:90px;font-family:monospace"></label>
+        <div class="nb-tele-grid" id="nbTeleGrid">
+          <div class="nb-tele-empty" id="nbTeleEmpty">尚未读取 · 完成认证后点「读取全部要素」</div>
+        </div>
+        <div class="hint" id="nbTeleNote" style="display:none"></div>
+        <div class="btn-row" style="margin-top:8px">
+          <button class="btn btn-accent" id="nbBtnCont" disabled>▶ 开启连续刷新（接近实时）</button>
+        </div>
+        <label class="field" style="margin-top:8px;display:flex;align-items:center;gap:8px"><input type="checkbox" id="nbAutoCont" checked style="width:auto"><span>默认开启连续刷新（认证成功后自动启动，接近实时；关闭则回退到认证后读取一次）</span></label>
+        <div class="hint">连续刷新（b91/b96）：分层轮询——快层车速/功率/电压约 2Hz、中层电量/续航 2 秒、慢层里程/基准参数 30 秒，仪表接近实时跳动。<b>默认开启</b>：认证成功后 2 秒自动启动，无需手动点；可在上方复选框关闭。开启后请勿同时点「读取全部要素」（会争用单请求锁，冲突采样自动跳过重试，连续失败 9 次自动停止）。iOS 上保持页面在前台（Bluefy 切后台会暂停 Web BLE）。</div>
+      </div>
+
+      <div class="card">
+        <h2>限速快捷开关 <span class="tag">DIS 0x93 速度安全锁 · 一键切换</span></h2>
+        <div class="hint">速度安全锁寄存器 0x93（整数 km/h，0=不限速），实际车速 = min(额定上限 0x48, 用户锁 0x93)。解速固件只放开仪表显示上限，真实放行由本寄存器控制。少年骑行或遇交警时，一键按 25 恢复新国标合规；独自空旷路段再解除。</div>
+        <div class="btn-row">
+          <button class="btn btn-accent" id="nbBtnLimit25" disabled>🔒 限速 25km/h（合规模式）</button>
+          <button class="btn" id="nbBtnLimitOff" disabled>🔓 解除限速（写 0）</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="nbBtnReadSpeedLock" disabled>🔄 读取当前限速状态（实时）</button>
+        </div>
+        <div class="hint" id="nbSpeedLockInfo" style="display:none"></div>
+        <div class="hint">「读取当前限速状态」同时读 DIS 0x93（用户限速锁，0=已解除）和 DIS 0x48（额定最高速度，解速固件是否放开），直接给出「实际最高车速」。开启连续刷新后，这两项按 2 秒一次自动更新；「读取全部要素」也会一并读取。写入优先 cmd 0x02 带应答（冲突自动重试 3 次），未确认自动回退 0x03 无应答 + 回读验证。解除限速需二次确认。</div>
+      </div>
+
+      <div class="card">
+        <h2>固件型号 <span class="tag">切换后同步更新固件操作</span></h2>
+        <label class="field"><span>固件方案</span>
+          <select id="nbProfile"></select>
+        </label>
+        <div class="hint" id="nbProfileLabel">当前固件方案 · 未测试固件</div>
+        <div class="nb-model-wrap">
+          <div class="nb-sub-title">车型目录（SN 前四位 → 车型，扫描时自动匹配）</div>
+          <div class="nb-model-table" id="nbModelTable"></div>
+        </div>
+        <div class="hint" id="nbThirdPartyNote" style="display:none;color:#ffb86b">该方案的「解速」固件为第三方用户上传，来源与完整性由使用者自行确认。</div>
+      </div>
+
+      <div class="card">
+        <h2>操作列表 <span class="tag">需先完成认证 · 两次确认</span><span class="info-tip" tabindex="0" role="button" aria-label="固件写入免责声明" data-tip="固件写入免责声明：本工具用于个人设备调试与固件维护。固件写入可能导致仪表失效、车辆不可用或失去保修。写入前请确认车辆型号、仪表方案与固件版本完全匹配；标注「第三方」的文件由使用者自行确认来源。所有写入均需两次独立确认。">ⓘ</span></h2>
+        <div class="nb-op-list">
+          <button class="nb-op" id="nbBtnDisStock" disabled><span class="nb-op-ico">◈</span><span><b>DIS · 仪表控制器</b><small>恢复原厂固件</small></span></button>
+          <button class="nb-op" id="nbBtnDisSpeed" disabled><span class="nb-op-ico">⚡</span><span><b>DIS · 速度解锁</b><small>仅写入速度解锁固件</small></span></button>
+          <div id="nbVoltageGroup">
+            <button class="nb-op" id="nbBtnDisVoltUnlock" disabled><span class="nb-op-ico">✦</span><span><b>DIS · 显示解锁 + 时间电压</b><small>MZMIX2024 · V1 0xB1 / V2 0x33</small></span></button>
+            <button class="nb-op" id="nbBtnDisVoltStock" disabled><span class="nb-op-ico">▣</span><span><b>DIS · 原厂基线 + 时间电压</b><small>MZMIX2024 · V1 0xB1 / V2 0x33</small></span></button>
+          </div>
+          <button class="nb-op" id="nbBtnTftStock" disabled><span class="nb-op-ico">▤</span><span><b>TFT · 彩屏仪表</b><small>恢复原厂固件 · v341</small></span></button>
+          <div id="nbCustomFwGroup">
+            <button class="nb-op" id="nbBtnDisLighting" disabled><span class="nb-op-ico">◉</span><span><b>DIS · 灯效 v14 R4 + 设置</b><small>MZMIX2024 · 配套 v19.4 面板 · 支持车辆设置菜单</small></span></button>
+            <button class="nb-op" id="nbBtnTftPower" disabled><span class="nb-op-ico">▧</span><span><b>TFT · 实用菜单 v19.4</b><small>MZMIX2024 · 须配 v14 R4 灯效 · 实车通讯未验证</small></span></button>
+          </div>
+        </div>
+        <div class="hint">固件源文件由服务端 <code>/fw/</code> 提供，写入前浏览器会校验 SHA-256 与官方目录一致。</div>
+      </div>
+
+      <div class="card">
+        <h2>自定义固件文件 <span class="tag">不限制大小 · 自动识别推荐固件</span></h2>
+        <div class="nb-custom-info" id="nbCustomInfo">尚未选择固件文件。</div>
+        <input type="file" id="nbFileDis" accept="*" style="display:none">
+        <input type="file" id="nbFileTft" accept="*" style="display:none">
+        <div class="btn-row">
+          <button class="btn" id="nbBtnPickDis" disabled>选择 DIS 固件文件</button>
+          <button class="btn btn-primary" id="nbBtnWriteDis" disabled>写入所选 DIS 固件</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="nbBtnPickTft" disabled>选择 TFT 固件文件</button>
+          <button class="btn btn-primary" id="nbBtnWriteTft" disabled>写入所选 TFT 固件</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>TEA 固件容器工具 <span class="tag">本地处理 · 不上传</span></h2>
+        <input type="file" id="nbFileTea" accept="*" style="display:none">
+        <input type="file" id="nbFileTeaPlain" accept="*" style="display:none">
+        <div class="btn-row">
+          <button class="btn" id="nbBtnTeaDecrypt">TEA 解密文件</button>
+          <button class="btn" id="nbBtnTeaEncrypt">TEA 加密文件</button>
+        </div>
+        <div class="hint">对齐 NinebotTea.java：DD 32 轮 + 每 1024B 换密钥 + 尾部校验和；解密失败会提示 checksum mismatch。</div>
+      </div>
+
+      <div class="card">
+        <h2>固件目录 <span class="tag" id="nbFwCount">13 项</span></h2>
+        <div class="nb-fw-catalog" id="nbFwCatalog"></div>
+        <div class="hint">V1 电压源 0xB1（原厂）· V2 电压源 0x33（与保护板一致）；0x33 属性记录位于 0x20003238，偏移 0x66。</div>
+      </div>
+
+      <div class="card">
+        <!-- web-b127：运行记录只保留实时上传开关；上传地址/导出日志/清空/日志详情区已移除
+             （上传仍按内置地址后台静默工作，日志明细不再上屏） -->
+        <h2>运行记录 <span class="tag">实时上传 · 后台静默</span></h2>
+        <label class="radio"><input type="checkbox" id="nbUploadEnabled" checked> 实时上传（800ms 一批）</label>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>MzMixKit Web Console · b137 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
+    <span>主题移植自 zyfzsi/NinebotDash v1.6.6 (GPL-3.0)</span>
+  </footer>
+</div>
+<div id="toast" class="toast"></div>
+
+<!-- NinebotDebug：连接与认证弹框（b106 从主内容区移入） -->
+<div class="nb-modal" id="nbConnModal" style="display:none">
+  <div class="nb-modal-box nb-conn-box" role="dialog" aria-label="连接与认证">
+    <div class="nb-conn-modal-head">
+      <h3>连接与认证</h3>
+      <button class="nb-modal-close" id="nbBtnConnClose" title="关闭">✕</button>
+    </div>
+    <div class="hint">扫描按车型 SN 前四位过滤（NBNavi 导航通道自动排除）；无过滤扫描显示全部 BLE 广播，不会自动连接。Web Bluetooth 一次仅可连接一个设备，请从弹窗选择。</div>
+    <div class="btn-row">
+      <button class="btn btn-primary" id="nbBtnScan">扫描附近车辆</button>
+      <button class="btn" id="nbBtnScanAll">无过滤扫描</button>
+      <button class="btn btn-ghost" id="nbBtnDisconnect" disabled>断开连接</button>
+    </div>
+    <div class="nb-key-row">
+      <label class="field"><span>本机配对密钥（16B hex，可选）</span><input id="nbKeyHex" placeholder="留空则使用本机保存的密钥" spellcheck="false"></label>
+      <div class="btn-row">
+        <button class="btn" id="nbBtnLogin">用密钥登录</button>
+        <button class="btn" id="nbBtnShowStoredKey">读取本机密钥</button>
+        <button class="btn" id="nbBtnSaveKey">保存密钥</button>
+      </div>
+    </div>
+    <button class="btn btn-accent" id="nbBtnPair" disabled>临时配对认证（按键确认 · 60s）</button>
+    <button class="btn btn-ghost" id="nbBtnPairDiag">配对状态诊断（排查机械式二代无反应）</button>
+    <div class="hint">临时配对会更新车辆保存的 BLE 密钥，成功后自动认证并入库密钥库（多台车机各自保存，连接后按蓝牙信号自动匹配登录）。若机械式二代配对没反应，先点「配对状态诊断」：它会无视按钮禁用状态，打印当前连接/身份/名材料/最近一轮配对收发与无主帧证据到运行记录。</div>
+    <div id="nbKeyVault" class="nb-vault-list" style="display:none"></div>
+  </div>
+</div>
+
+<!-- NinebotDebug：固件写入双重确认弹窗 -->
+<div class="nb-modal" id="nbConfirmModal" style="display:none">
+  <div class="nb-modal-box">
+    <h3 id="nbConfirmTitle">确认固件写入</h3>
+    <p id="nbConfirmMsg"></p>
+    <div class="btn-row" style="justify-content:flex-end">
+      <button class="btn btn-ghost" id="nbConfirmNo">取消</button>
+      <button class="btn btn-danger" id="nbConfirmYes">确认写入</button>
+    </div>
+  </div>
+</div>
+
+<script src="webble-polyfill.js"></script>
+<script src="vendor/crypto-js.min.js"></script>
+<script src="nbprotocol.js?v=web-b137"></script>
+<script src="nbdebug.js?v=web-b137"></script>
+<script src="ndash-themes.js?v=web-b137"></script>
+<script src="app.js?v=web-b137"></script>
+<script src="install-latest.js?v=web-b137"></script>
+</body>
+</html>
