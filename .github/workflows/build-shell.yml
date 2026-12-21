@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
           test -n "$APP"
+          test -f MzMixKitShell/Assets.xcassets/AppIcon.appiconset/icon-1024.png || { echo "ERROR: AppIcon source missing"; exit 1; }
+          test -f "$APP/Assets.car" || { echo "ERROR: Assets.car missing (AppIcon not compiled)"; exit 1; }
           test -f "$APP/webroot/index.html" || { echo "ERROR: webroot/index.html missing"; exit 1; }
           test -f "$APP/webroot/webble-polyfill.js" || { echo "ERROR: polyfill missing"; exit 1; }
           test -f "$APP/webroot/vendor/crypto-js.min.js" || { echo "ERROR: crypto-js missing"; exit 1; }

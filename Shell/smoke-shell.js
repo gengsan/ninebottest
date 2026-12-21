@@ -83,6 +83,8 @@ check('DIS R4 固件在内', fs.existsSync(path.join(webroot, 'fw/DIS_v601_v4_Li
 
 console.log('--- 4. 工程配置 ---');
 check('独立 bundle id', /com\.gs\.mzmixkitshell/.test(plist) && /PRODUCT_BUNDLE_IDENTIFIER: com\.gs\.mzmixkitshell/.test(project));
+check('桌面图标源存在', fs.existsSync(path.join(W, 'MzMixKitShell/Assets.xcassets/AppIcon.appiconset/icon-1024.png')));
+check('AppIcon 资源配置存在', /ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon/.test(project) && fs.existsSync(path.join(W, 'MzMixKitShell/Assets.xcassets/AppIcon.appiconset/Contents.json')));
 check('蓝牙后台保活', /bluetooth-central/.test(plist));
 check('蓝牙权限说明', /NSBluetoothAlwaysUsageDescription/.test(plist));
 check('webroot 作为 folder resource', /path: MzMixKitShell\/webroot/.test(project) && /type: folder/.test(project));
