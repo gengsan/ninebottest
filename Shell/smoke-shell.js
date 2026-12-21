@@ -96,19 +96,21 @@ check('bridge 在加载前创建', /before|加载页面前/.test(webview) && /NB
 check('file URL 加载 index', /loadFileURL/.test(webview) && /allowingReadAccessTo/.test(webview));
 check('allowFileAccessFromFileURLs', /allowFileAccessFromFileURLs/.test(webview));
 
-console.log('--- 5. 热更新机制 ---');
-check('manifest 地址可配', /manifestURL/.test(hotupd) && /web-manifest\.json/.test(hotupd));
+console.log('--- 5. 缓存同步机制（v1.1.0 在线优先 + 本地缓存）---');
+check('远端入口带 sharecode', /remoteBase/.test(hotupd) && /shareCode = "BOOXESOP6L"/.test(hotupd));
 check('基线复制到 Documents', /copyItem\(at: bundled, to: docsWeb\)/.test(hotupd));
 check('Documents/web 运行时目录', /appendingPathComponent\("web"/.test(hotupd));
-check('版本比较逻辑', /isNewer/.test(hotupd) && /func isNewer/.test(hotupd));
-check('逐文件下载更新（无 zip）', /files: \[String: String\]/.test(hotupd) && /DispatchGroup/.test(hotupd));
+check('内容 hash 版本信号', /SHA256\.hash/.test(hotupd) && /remoteHash/.test(hotupd) && /remoteHash != self\.localVersion/.test(hotupd));
+check('逐文件下载更新（无 zip）', /syncFiles/.test(hotupd) && /DispatchGroup/.test(hotupd));
 check('无 Process/unzip 调用（iOS 不可用）', !/Process\(\)/.test(hotupd) && !/\/usr\/bin\/unzip/.test(hotupd) && !/p\.run\(\)/.test(hotupd));
-check('失败整体放弃保旧版', /if failed \{ completion\(false\)/.test(hotupd));
+check('失败整体放弃保旧缓存', /if failed \{ NSLog\("\[HotUpdater\] sync aborted/.test(hotupd));
 check('目录穿越防护', /replacingOccurrences\(of: "\.\."/.test(hotupd));
 check('整体替换', /replaceItemAt/.test(hotupd));
-check('热更新检查在加载后', /checkUpdate/.test(webview));
+check('固件目录随同步保留', /appendingPathComponent\("fw"\)/.test(hotupd) && /copyItem\(at: fwSrc/.test(hotupd));
+check('同步循环定时器', /startSyncLoop/.test(hotupd) && /pollInterval/.test(hotupd));
+check('同步检查在加载后', /syncFromRemoteIfNeeded/.test(webview));
 check('版本文件隔离', /versionFile/.test(hotupd));
-check('manifest 模板文件存在', fs.existsSync(path.join(W, 'web-manifest.json')));
+check('缓存更新回调', /onCacheUpdated/.test(hotupd) && /onCacheUpdated/.test(webview));
 
 console.log('--- 6. 全量功能声明 ---');
 for (const f of ['配对', '遥测', 'OTA', 'BMS', '限速', '连续刷新', '密钥库', '17 款', '主题引擎']) {
@@ -143,10 +145,26 @@ check('扫描诊断按钮绑定', /\$\('nbBtnScanDiag'\)/.test(nbdebugRead()));
 check('诊断按钮在 HTML', /id="nbBtnScanDiag"/.test(html));
 check('Shell 缓存戳独立', /shell-b102/.test(html));
 // 热更新基线
-check('bundle 基线版本常量', /bundleWebVersion = "1\.0\.2"/.test(hotupd));
+check('bundle 基线版本常量', /bundleWebVersion = "1\.1\.0"/.test(hotupd));
 check('独立 bundle 标记文件', /bundleMarkFile/.test(hotupd) && /appliedBundleVersion/.test(hotupd));
 check('App 升级强制刷新基线', /appliedBundleVersion != Self\.bundleWebVersion/.test(hotupd));
 check('热更新保留标记文件', /"\.bundle_version"/.test(hotupd));
+
+console.log('--- 8. v1.1.0 瘦壳架构（远程网页 + 原生注入）---');
+// 在线优先 + 离线兜底
+check('LoadMode 双模式', /enum LoadMode/.test(hotupd) && /case online/.test(hotupd) && /case offline/.test(hotupd));
+check('在线加载远端 URL', /indexURL\(for/.test(hotupd) && /let url = updater\.indexURL\(for: mode\)/.test(webview) && /remoteBase/.test(hotupd));
+check('离线加载本地缓存', /loadFileURL/.test(webview) && /isFileURL/.test(webview));
+check('网络监听 NWPathMonitor', /NWPathMonitor/.test(hotupd) && /pathUpdateHandler/.test(hotupd));
+check('网络恢复切在线', /network restored/.test(hotupd) && /onShouldReload\?\(\.online\)/.test(hotupd));
+check('断网切离线缓存', /network lost/.test(hotupd) && /onShouldReload\?\(\.offline\)/.test(hotupd));
+check('远端加载失败回退缓存', /didFailProvisionalNavigation/.test(webview) && /fallback to offline/.test(webview));
+check('前台触发同步', /willEnterForeground/.test(webview) && /syncFromRemoteIfNeeded/.test(webview));
+// polyfill 注入
+check('polyfill 用 WKUserScript 注入', /WKUserScript/.test(webview) && /atDocumentStart/.test(webview));
+check('polyfill 从 bundle 读取', /forResource: "webble-polyfill"/.test(webview));
+check('polyfill 幂等守卫', /global\.__nbPolyfill\) return/.test(poly));
+check('bridge 在 polyfill 前注册', /contentController\.add\(context\.coordinator, name: "nbBridge"\)/.test(webview) && /addUserScript/.test(webview));
 
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
 process.exit(fail ? 1 : 0);

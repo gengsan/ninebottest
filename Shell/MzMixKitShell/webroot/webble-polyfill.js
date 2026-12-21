@@ -10,6 +10,9 @@
 
   var bridge = global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.nbBridge;
   if (!bridge) return; // 非 Shell 环境，交给浏览器原生 Web Bluetooth
+  // v1.1.0：幂等守卫——壳子既用 WKUserScript 注入，本地基线 index.html 也可能带 <script> 标签，
+  // 两者都执行时第二次直接跳过，避免 navigator.bluetooth 被重复 defineProperty。
+  if (global.__nbPolyfill) return;
 
   var cbSeq = 1;
   var callbacks = Object.create(null);

@@ -65,6 +65,9 @@ jobs:
           test -f "$APP/webroot/index.html" || { echo "ERROR: webroot/index.html missing"; exit 1; }
           test -f "$APP/webroot/webble-polyfill.js" || { echo "ERROR: polyfill missing"; exit 1; }
           test -f "$APP/webroot/vendor/crypto-js.min.js" || { echo "ERROR: crypto-js missing"; exit 1; }
+          grep -q "WKUserScript" MzMixKitShell/Web/WebShellView.swift || { echo "ERROR: polyfill WKUserScript injection missing"; exit 1; }
+          grep -q "NWPathMonitor" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: network monitor missing"; exit 1; }
+          grep -q "SHA256.hash" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: cache hash sync missing"; exit 1; }
           EXP=$(find MzMixKitShell/webroot/fw -maxdepth 1 -name '*.bin' | wc -l | tr -d ' ')
           GOT=$(find "$APP/webroot/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
           echo "embedded firmware: $GOT (expected $EXP)"

@@ -1,13 +1,30 @@
 import Foundation
+import CryptoKit
+import Network
 
-/// 网页资源热更新：Bundle 内嵌 webroot 作基线，Documents/web 作运行时目录。
-/// 启动时先把基线复制到 Documents（若不存在），再异步拉远端 manifest 比对版本；
-/// 有新版本则下载 zip 覆盖。WebView 始终加载 Documents/web/index.html。
+/// 网页资源同步引擎（v1.1.0 瘦壳架构）
+///
+/// 设计：在线优先 + 本地缓存兜底 + 实时同步。
+/// - 在线：WKWebView 直接加载远端网页（带 sharecode 鉴权 cookie），保证与线上 100% 一致。
+/// - 离线：加载 Documents/web 本地缓存副本，功能持续可用。
+/// - 同步：轮询远端 index.html 内容 hash，与本地缓存比对；不同则逐文件下载到 staging、
+///   原子替换缓存，并回调 onCacheUpdated 让离线界面 reload 到最新内容。
+///   ▶ 版本信号取自网页本身，网页照常发布即可，无需维护额外的 version.json。
+/// - 网络恢复：NWPathMonitor 检测到重新联网时，立即 reload 到远端并触发一次同步。
 final class HotUpdater {
 
-    /// 远端 manifest 地址。发布网页时只需更新这个 JSON（列出各文件下载直链）。
-    /// 用 GitHub raw（与 IPA 下载同仓库、可达性已验证）；ghfast 代理国内可达。
-    static let manifestURL = "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/Shell/web-manifest.json"
+    // MARK: - 远端配置
+
+    /// 线上网页版入口（带 sharecode；首次访问下发 __wb_rsc cookie，子资源凭 cookie 自动鉴权）。
+    static let remoteBase = "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host"
+    static let shareCode = "BOOXESOP6L"
+    /// 同步轮询间隔（秒）。静态托管无推送能力，30s + 前后台切换已足够接近实时。
+    static let pollInterval: TimeInterval = 30
+    /// 纳入缓存同步的静态资源（固件体积大，随 IPA 基线更新，不纳入常规同步）。
+    static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbdebug.js",
+                            "ndash-themes.js", "app.js", "install-latest.js", "vendor/crypto-js.min.js"]
+
+    // MARK: - 本地缓存目录
 
     private let fm = FileManager.default
     var docsWeb: URL {
@@ -15,9 +32,9 @@ final class HotUpdater {
         return d.appendingPathComponent("web", isDirectory: true)
     }
     private var versionFile: URL { docsWeb.appendingPathComponent(".version") }
-    /// 独立标记：记录已应用的 bundle 基线版本，与热更新的 .version 分离，避免热更新后被误判为需回滚。
     private var bundleMarkFile: URL { docsWeb.appendingPathComponent(".bundle_version") }
 
+    /// 本地缓存版本 = 上次同步时远端 index.html 的 SHA256。
     var localVersion: String {
         (try? String(contentsOf: versionFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     }
@@ -25,12 +42,70 @@ final class HotUpdater {
         (try? String(contentsOf: bundleMarkFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     }
 
-    /// 随 App 内嵌的网页基线版本。App 升级时版本号变化 → 强制用 bundle 覆盖 Documents/web，
-    /// 否则老用户永远停留在旧 JS（ensureBaseline 原本只在目录不存在时复制）。
-    /// 每次随 IPA 更新网页资源都要同步升这个值。
-    static let bundleWebVersion = "1.0.2"
+    /// 随 App 内嵌的离线基线版本。App 升级时若变化，强制用 bundle 覆盖 Documents/web。
+    static let bundleWebVersion = "1.1.0"
 
-    /// 首次启动：复制 Bundle/webroot → Documents/web。App 升级时强制刷新基线。返回是否可用。
+    // MARK: - 网络状态
+
+    enum LoadMode: String {
+        case online    // 加载远端网页
+        case offline   // 加载本地缓存
+    }
+
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "shell.net.monitor")
+    private(set) var isOnline = false
+    /// 网络恢复/断开时回调（调用方据此 reload WebView）。
+    var onShouldReload: ((LoadMode) -> Void)?
+    /// 缓存已更新到新版时回调（调用方据此 reload 离线界面呈现最新内容）。
+    var onCacheUpdated: ((Bool) -> Void)?
+
+    private var pollTimer: Timer?
+    private var isSyncing = false
+
+    init() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = path.status == .satisfied
+            guard let self else { return }
+            let wasOnline = self.isOnline
+            self.isOnline = online
+            DispatchQueue.main.async {
+                if online && !wasOnline {
+                    NSLog("[HotUpdater] network restored -> reload online")
+                    self.onShouldReload?(.online)
+                    self.syncFromRemoteIfNeeded()
+                } else if !online && wasOnline {
+                    NSLog("[HotUpdater] network lost -> reload offline cache")
+                    self.onShouldReload?(.offline)
+                }
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
+    }
+
+    deinit {
+        pathMonitor.cancel()
+        pollTimer?.invalidate()
+    }
+
+    /// 当前应使用的加载模式。
+    var currentMode: LoadMode { isOnline ? .online : .offline }
+
+    /// 构造 WKWebView 要加载的 URL。
+    func indexURL(for mode: LoadMode) -> URL {
+        switch mode {
+        case .online:
+            return URL(string: "\(Self.remoteBase)/?sharecode=\(Self.shareCode)")!
+        case .offline:
+            return docsWeb.appendingPathComponent("index.html")
+        }
+    }
+
+    func isFileURL(_ mode: LoadMode) -> Bool { mode == .offline }
+
+    // MARK: - 基线
+
+    /// 首次启动 / App 升级后：把 Bundle/webroot 复制到 Documents/web 作为离线基线。
     @discardableResult
     func ensureBaseline() -> Bool {
         guard let bundled = Bundle.main.url(forResource: "webroot", withExtension: nil) else {
@@ -43,12 +118,15 @@ final class HotUpdater {
         if needCopy {
             do {
                 if fm.fileExists(atPath: docsWeb.path) {
-                    try fm.removeItem(at: docsWeb)   // 全静态资源，可安全整体替换
+                    try fm.removeItem(at: docsWeb)
                 }
                 try fm.createDirectory(at: docsWeb.parentDirectory, withIntermediateDirectories: true)
                 try fm.copyItem(at: bundled, to: docsWeb)
                 try Self.bundleWebVersion.write(to: bundleMarkFile, atomically: true, encoding: .utf8)
-                try Self.bundleWebVersion.write(to: versionFile, atomically: true, encoding: .utf8)
+                // 首次写入占位版本，触发上线后第一次同步（hash ≠ 版本号字符串）。
+                if !fm.fileExists(atPath: versionFile.path) {
+                    try Self.bundleWebVersion.write(to: versionFile, atomically: true, encoding: .utf8)
+                }
                 NSLog("[HotUpdater] baseline synced to Documents/web (v\(Self.bundleWebVersion))")
             } catch {
                 NSLog("[HotUpdater] baseline copy failed: \(error)")
@@ -58,55 +136,67 @@ final class HotUpdater {
         return fm.fileExists(atPath: docsWeb.appendingPathComponent("index.html").path)
     }
 
-    /// 异步检查更新。completion 传是否有新版本（调用方可决定是否 reload）。
-    /// manifest 格式：{"version":"1.1.0","files":{"index.html":"<url>","nbdebug.js":"<url>",...}}
-    /// 逐文件下载到 staging，全部成功后整体替换 documents/web。不用 zip（iOS 无 Process/unzip）。
-    func checkUpdate(completion: @escaping (Bool) -> Void) {
-        guard let url = URL(string: Self.manifestURL) else { completion(false); return }
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let self, let data,
-                  let manifest = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let remote = manifest["version"] as? String,
-                  self.isNewer(remote, than: self.localVersion),
-                  let files = manifest["files"] as? [String: String], !files.isEmpty else {
-                completion(false); return
+    // MARK: - 同步循环
+
+    /// 启动轮询：立即检查一次，此后每 30s；App 进入前台也会触发 syncFromRemoteIfNeeded。
+    func startSyncLoop() {
+        syncFromRemoteIfNeeded()
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            self?.syncFromRemoteIfNeeded()
+        }
+    }
+
+    /// 检查远端 index.html 的 hash，变化则下载全部静态资源并原子替换本地缓存。
+    func syncFromRemoteIfNeeded(completion: ((Bool) -> Void)? = nil) {
+        guard isOnline, !isSyncing else { completion?(false); return }
+        guard let u = URL(string: "\(Self.remoteBase)/index.html?sharecode=\(Self.shareCode)") else {
+            completion?(false); return
+        }
+        isSyncing = true
+        var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        req.httpMethod = "GET"
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            guard let self else { completion?(false); return }
+            guard err == nil, let data, data.count > 100 else {
+                NSLog("[HotUpdater] remote index fetch failed, keep cache")
+                self.isSyncing = false
+                completion?(false); return
             }
-            self.apply(files: files, version: remote, completion: completion)
+            let remoteHash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard remoteHash != self.localVersion else {
+                self.isSyncing = false
+                completion?(false); return
+            }
+            NSLog("[HotUpdater] remote changed: %@ -> %@", self.localVersion, remoteHash)
+            self.apply(hash: remoteHash) { changed in
+                self.isSyncing = false
+                if changed { self.onCacheUpdated?(true) }
+                completion?(changed)
+            }
         }.resume()
     }
 
-    /// 简易版本比较：按点分段数字比较。
-    private func isNewer(_ a: String, than b: String) -> Bool {
-        let pa = a.split(separator: ".").compactMap { Int($0) }
-        let pb = b.split(separator: ".").compactMap { Int($0) }
-        let n = max(pa.count, pb.count)
-        for i in 0..<n {
-            let x = i < pa.count ? pa[i] : 0
-            let y = i < pb.count ? pb[i] : 0
-            if x != y { return x > y }
-        }
-        return false
-    }
-
-    /// 逐文件下载到 staging，成功后整体替换 Documents/web。
-    /// 用 DispatchGroup 并发下载所有文件，任一失败则整体放弃（保持旧版本可用）。
-    private func apply(files: [String: String], version: String, completion: @escaping (Bool) -> Void) {
+    /// 逐文件下载到 staging，成功后整体替换 Documents/web。任一失败则整体放弃（保旧缓存）。
+    private func apply(hash: String, completion: @escaping (Bool) -> Void) {
         let staging = fm.temporaryDirectory.appendingPathComponent("webstage-\(UUID().uuidString)", isDirectory: true)
         try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
         let group = DispatchGroup()
         let lock = NSLock()
         var failed = false
 
-        for (name, urlString) in files {
-            guard let u = URL(string: urlString) else { continue }
+        for name in Self.syncFiles {
+            guard let u = URL(string: "\(Self.remoteBase)/\(name)?sharecode=\(Self.shareCode)") else { continue }
             group.enter()
-            URLSession.shared.dataTask(with: u) { data, _, err in
+            var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+            req.httpMethod = "GET"
+            URLSession.shared.dataTask(with: req) { data, _, err in
                 defer { group.leave() }
                 guard err == nil, let data, !data.isEmpty else {
+                    NSLog("[HotUpdater] download failed: \(name)")
                     lock.lock(); failed = true; lock.unlock()
                     return
                 }
-                // 防目录穿越：只接受简单文件名（可含 vendor/ 等子目录，但不含 ..）
                 let safe = name.replacingOccurrences(of: "..", with: "")
                 let dest = staging.appendingPathComponent(safe)
                 try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -116,22 +206,32 @@ final class HotUpdater {
 
         group.notify(queue: .global()) { [weak self] in
             guard let self else { completion(false); return }
-            if failed { completion(false); return }
+            if failed { NSLog("[HotUpdater] sync aborted, old cache kept"); completion(false); return }
             do {
-                // 用 staging 里的内容补齐未变更文件（从旧 docsWeb 复制），再整体替换。
-                for name in ["index.html", "style.css", "nbprotocol.js", "ndash-themes.js", "install-latest.js", "webble-polyfill.js", ".bundle_version", "web-manifest.json"] {
+                // 用旧缓存补齐未变更/未纳入同步的文件；polyfill 始终用壳子内置版，不被覆盖。
+                let carry = ["webble-polyfill.js", ".bundle_version"]
+                for name in carry {
                     let dst = staging.appendingPathComponent(name)
                     if !FileManager.default.fileExists(atPath: dst.path) {
                         let src = self.docsWeb.appendingPathComponent(name)
-                        if FileManager.default.fileExists(atPath: src.path) { try FileManager.default.copyItem(at: src, to: dst) }
+                        if FileManager.default.fileExists(atPath: src.path) {
+                            try FileManager.default.copyItem(at: src, to: dst)
+                        }
                     }
                 }
-                try version.write(to: staging.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
+                // staging 不含固件目录：整体替换前先把本地固件复制进去，保证离线刷固件仍可用。
+                let fwSrc = self.docsWeb.appendingPathComponent("fw")
+                let fwDst = staging.appendingPathComponent("fw")
+                if FileManager.default.fileExists(atPath: fwSrc.path) && !FileManager.default.fileExists(atPath: fwDst.path) {
+                    try FileManager.default.copyItem(at: fwSrc, to: fwDst)
+                }
+                try hash.write(to: staging.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
                 if FileManager.default.fileExists(atPath: self.docsWeb.path) {
                     try FileManager.default.replaceItemAt(self.docsWeb, withItemAt: staging)
                 } else {
                     try FileManager.default.moveItem(at: staging, to: self.docsWeb)
                 }
+                NSLog("[HotUpdater] cache synced to hash \(hash)")
                 completion(true)
             } catch {
                 NSLog("[HotUpdater] apply failed: \(error)")

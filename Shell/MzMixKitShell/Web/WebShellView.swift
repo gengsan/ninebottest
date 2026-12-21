@@ -1,7 +1,10 @@
 import SwiftUI
 import WebKit
 
-/// WKWebView 容器：加载 Documents/web/index.html，注入 nbBridge。
+/// WKWebView 容器（v1.1.0 瘦壳架构）
+/// - 在线：加载远端网页（带 sharecode）；polyfill 由 WKUserScript 注入，线上页面零改动。
+/// - 离线：加载 Documents/web 本地缓存。
+/// - 版本更新 / 网络恢复：updater 回调触发 reload。
 struct WebShellView: UIViewRepresentable {
     let updater: HotUpdater
     let onReady: () -> Void
@@ -12,12 +15,32 @@ struct WebShellView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        // 允许 file:// 页面 fetch 同目录固件（fw/*.bin）
+        // 允许 file:// 页面 fetch 同目录固件（离线模式 fw/*.bin）
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
 
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "nbBridge")
         config.userContentController = contentController
+
+        // v1.1.0：把 webble-polyfill.js 作为 WKUserScript 注入到每个文档开始处。
+        // 这样线上网页版（本身没有 polyfill 标签）也能获得 navigator.bluetooth 桥接，
+        // 网页业务代码零改动；且 polyfill 始终用壳子内置版，不受远端缓存覆盖影响。
+        if let polyPath = Bundle.main.url(forResource: "webble-polyfill", withExtension: "js", subdirectory: "webroot"),
+           let polySrc = try? String(contentsOf: polyPath, encoding: .utf8) {
+            let script = WKUserScript(source: polySrc, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            contentController.addUserScript(script)
+            NSLog("[Shell] polyfill injected as WKUserScript (\(polySrc.count) chars)")
+        } else {
+            // 兼容：若 subdirectory 结构不同，尝试从 webroot 资源根查找。
+            if let polyPath = Bundle.main.url(forResource: "webble-polyfill", withExtension: "js"),
+               let polySrc = try? String(contentsOf: polyPath, encoding: .utf8) {
+                let script = WKUserScript(source: polySrc, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+                contentController.addUserScript(script)
+                NSLog("[Shell] polyfill injected (fallback path, \(polySrc.count) chars)")
+            } else {
+                NSLog("[Shell] ERROR: webble-polyfill.js not found in bundle")
+            }
+        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
@@ -25,9 +48,10 @@ struct WebShellView: UIViewRepresentable {
         webView.backgroundColor = UIColor(hex: 0x0b0f19)
         webView.isOpaque = false
         context.coordinator.webView = webView
-        // 必须在加载页面前创建 bridge——polyfill 脚本执行时会立即 postMessage。
+        // bridge 必须在加载页面前创建——polyfill 脚本执行时会立即 postMessage。
         context.coordinator.bridge = NBBridge(webView: webView)
-        // 延迟一帧加载，确保 coordinator 已完全初始化。
+        // 注册 reload 回调 + 启动同步循环 + 前台通知。
+        context.coordinator.bindUpdater()
         DispatchQueue.main.async { context.coordinator.load() }
         return webView
     }
@@ -40,22 +64,68 @@ struct WebShellView: UIViewRepresentable {
         weak var webView: WKWebView?
         var bridge: NBBridge?
         private var didLoad = false
+        private var currentMode: HotUpdater.LoadMode = .offline
 
         init(updater: HotUpdater, onReady: @escaping () -> Void) {
             self.updater = updater
             self.onReady = onReady
         }
 
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        func bindUpdater() {
+            // 网络恢复/断开时由 updater 回调 reload。
+            updater.onShouldReload = { [weak self] mode in
+                self?.reload(mode: mode)
+            }
+            // 缓存同步到新版：离线模式下 reload 到本地新缓存呈现最新内容；
+            // 在线模式下界面已是远端最新，无需 reload（避免打断用户操作）。
+            updater.onCacheUpdated = { [weak self] _ in
+                guard let self, self.currentMode == .offline else { return }
+                NSLog("[Shell] cache updated while offline -> reload local")
+                self.reload(mode: .offline, force: true)
+            }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(willEnterForeground),
+                name: UIApplication.willEnterForegroundNotification, object: nil)
+        }
+
+        @objc private func willEnterForeground() {
+            // 回到前台：按当前网络重载，并触发一次版本同步。
+            reload(mode: updater.currentMode)
+            updater.syncFromRemoteIfNeeded()
+        }
+
         func load() {
             guard let webView, !didLoad else { return }
             didLoad = true
             updater.ensureBaseline()
-            let index = updater.docsWeb.appendingPathComponent("index.html")
-            webView.loadFileURL(index, allowingReadAccessTo: updater.docsWeb)
-            // 热更新检查：有新版则后台覆盖，下次启动生效（避免刷写中途被换文件）。
-            updater.checkUpdate { changed in
-                if changed { NSLog("[Shell] web updated, effective on next launch") }
+            let mode = updater.currentMode
+            loadIn(mode: mode, webView: webView)
+            // 离线基线就绪后启动同步循环：发现新版则更新缓存并回调 reload。
+            updater.startSyncLoop()
+        }
+
+        private func loadIn(mode: HotUpdater.LoadMode, webView: WKWebView) {
+            currentMode = mode
+            let url = updater.indexURL(for: mode)
+            if updater.isFileURL(mode) {
+                webView.loadFileURL(url, allowingReadAccessTo: updater.docsWeb)
+            } else {
+                var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+                req.httpMethod = "GET"
+                webView.load(req)
             }
+            NSLog("[Shell] load \(mode.rawValue): \(url.absoluteString)")
+        }
+
+        /// 网络恢复 / 版本更新时切换加载源。force=true 时即使模式未变也 reload（缓存已更新）。
+        private func reload(mode: HotUpdater.LoadMode, force: Bool = false) {
+            guard let webView, didLoad else { return }
+            guard force || mode != currentMode else { return }
+            loadIn(mode: mode, webView: webView)
         }
 
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -68,6 +138,18 @@ struct WebShellView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             NSLog("[Shell] web load failed: \(error)")
+            // 远端加载失败（网络波动/403）自动回退到本地缓存。
+            if currentMode == .online {
+                NSLog("[Shell] remote load failed -> fallback to offline cache")
+                loadIn(mode: .offline, webView: webView)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            NSLog("[Shell] web provisional load failed: \(error)")
+            if currentMode == .online {
+                loadIn(mode: .offline, webView: webView)
+            }
         }
     }
 }

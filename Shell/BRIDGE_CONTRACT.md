@@ -1,22 +1,35 @@
 # MzMixKitShell — JS Bridge 契约
 
-## 架构
+## 架构（v1.1.0 瘦壳：在线优先 + 本地缓存）
 
 ```
-WKWebView (网页层：UI + 九号协议 + Encryption2 + 遥测 + OTA)
-   │  navigator.bluetooth（由 webble-polyfill.js 模拟）
-   ▼
-webble-polyfill.js  ──window.webkit.messageHandlers.nbBridge.postMessage──▶  Swift NBBridge
-   ◀──────────── window.__nbBLEEvent(json) ────────────────────────────────  Swift NBBridge
-   ▼
-CoreBluetoothTransport (复用现有 IPA 传输层)
+                ┌─ 在线：WKWebView 直接加载线上网页（带 sharecode cookie）─→ 与线上 100% 一致
+   加载源 ──────┤
+                └─ 离线：加载 Documents/web 本地缓存副本 ──────────────────→ 断网功能持续可用
+
+   WKWebView (网页层：UI + 九号协议 + Encryption2 + 遥测 + OTA)
+      │  navigator.bluetooth（由 WKUserScript 注入的 webble-polyfill.js 模拟）
+      ▼
+   webble-polyfill.js  ──window.webkit.messageHandlers.nbBridge.postMessage──▶  Swift NBBridge
+      ◀──────────── window.__nbBLEEvent(json) ────────────────────────────────  Swift NBBridge
+      ▼
+   CoreBluetoothTransport (复用现有 IPA 传输层，原生接口固化在壳子里)
 ```
+
+### 缓存同步（改网页即生效，不用升级 IPA）
+
+- 壳子每 30s + 每次回前台，GET 线上 `index.html` 算 SHA256，与本地缓存版本比对。
+- hash 变化 → 逐文件下载网页静态资源到 staging → 原子替换 `Documents/web`（固件目录保留）。
+- 离线状态下缓存更新 → 自动 reload 呈现最新内容；在线状态界面本就是远端最新，不打断操作。
+- `NWPathMonitor` 监听网络：断网切本地缓存，恢复联网切回远端并立即同步。
+- **版本信号取自网页本身**，网页照常发布即可，无需维护额外 manifest/version.json。
 
 ## 设计原则
 
-1. **网页业务代码零改动**：polyfill 完整实现 Web Bluetooth API 子集，nbdebug.js 不用改一行。
-2. **协议层留在 JS**：加密、counter、帧解析、固件目录全在网页，原生只做 BLE 字节透传。
-3. **异步统一用 callbackId**：JS→Native 每个命令带 `cb` 整数 id，Native 用 `__nbCallback(id, ok, data)` 回。
+1. **网页业务代码零改动**：polyfill 由壳子用 `WKUserScript` 在文档开始处注入到线上页面，完整实现 Web Bluetooth API 子集，nbdebug.js 不用改一行。
+2. **原生接口提前固化**：所有 iOS 侧能力（BLE 扫描/连接/读写/通知/广播/保活）都在壳子里实现好，网页只调标准 `navigator.bluetooth`，网页变动不涉及原生改动。
+3. **协议层留在 JS**：加密、counter、帧解析、固件目录全在网页，原生只做 BLE 字节透传。
+4. **异步统一用 callbackId**：JS→Native 每个命令带 `cb` 整数 id，Native 用 `__nbCallback(id, ok, data)` 回。
 
 ## JS → Native 命令（postMessage `{cmd, cb, ...}`）
 
@@ -48,12 +61,13 @@ CoreBluetoothTransport (复用现有 IPA 传输层)
 
 全部复用 `NinebotNUSConstants.swift`，原生已实现双档位发现与 RX 候选优先级。
 
-## 热更新
+## 缓存同步（v1.1.0）
 
-- 启动时读 `Documents/web/`（沙盒），不存在则从 Bundle 的 `webroot/` 复制过去（首次启动）。
-- 随后异步 GET `HOTUPDATE_URL/manifest.json`（版本 JSON），若 `version > 本地 version`，下载 zip 覆盖 `Documents/web/`。
-- WKWebView 以 `loadFileURL(Documents/web/index.html, allowingReadAccessTo: Documents/web)` 加载——`fetch('fw/xxx')` 走本地文件，同目录允许。
-- 资源版本与主 App 版本解耦：改网页只发 manifest + zip，不用重装 IPA。
+- 启动时 `ensureBaseline()`：Bundle/webroot → Documents/web（首次 / App 升级后强制刷新）。
+- 在线优先加载远端；离线加载 `loadFileURL(Documents/web/index.html, allowingReadAccessTo: Documents/web)`——`fetch('fw/xxx')` 走本地固件，同目录允许。
+- 同步：GET 远端 index.html 算 SHA256，变化则下载 8 个静态资源到 staging，`replaceItemAt` 原子替换，固件目录就地保留。
+- polyfill 始终用壳子内置版（WKUserScript 注入），不被远端缓存覆盖；本地基线 index.html 的 `<script>` 标签由 polyfill 幂等守卫兜底。
+- 资源与 App 版本解耦：改网页只发线上，壳子自动感知，不用重装 IPA。
 
 ## 未改动项（网页已实现，直接复用）
 
