@@ -38,6 +38,8 @@ final class CoreBluetoothTransport: NSObject {
     var eventLog: ((String) -> Void)?
     /// 手选模式：每发现一台设备回调一次（RSSI 变化会重复回调同 id）。
     var onDeviceDiscovered: ((DiscoveredDevice) -> Void)?
+    /// v1.0.2：CBCentralManager 变为 poweredOn 时回调，供 Shell 补做排队中的手选扫描。
+    var onPoweredOn: (() -> Void)?
     /// 凭证自动发现：把匹配车机的广播 manufacturer data 透传给上层（SN/默认密钥材料来源）。
     var onVehicleAdvertisement: ((_ name: String?, _ manufacturerData: Data?) -> Void)?
 
@@ -397,6 +399,7 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate {
         switch central.state {
         case .poweredOn:
             if wantsConnection && peripheral == nil { startScan() }
+            onPoweredOn?()
         case .unauthorized, .unsupported, .poweredOff:
             delegate?.transport(self, didFail: NSError(domain: "BLE", code: central.state.rawValue,
                                                         userInfo: [NSLocalizedDescriptionKey: "蓝牙不可用"]))

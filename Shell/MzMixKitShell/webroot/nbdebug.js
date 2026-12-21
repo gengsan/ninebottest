@@ -1057,8 +1057,20 @@
     $('nbProfile').addEventListener('change', function () {
       selectedProfile = this.value; nbStatus('已选择 ' + selectedProfile + ' 固件方案'); refreshButtons();
     });
+    function nbVisibleStatus(msg) {
+      // v1.0.2：#nbStatus/#nbLogArea 在 b112/b127 已从 DOM 删除，nbStatus 静默无效。
+      // 这里补一个可见通道（toast），保证扫描/连接结果用户在 Shell 里一定看得到。
+      nbStatus(msg);
+      var t = document.getElementById('toast');
+      if (t) {
+        t.textContent = msg; t.classList.add('show');
+        clearTimeout(t._timer);
+        t._timer = setTimeout(function () { t.classList.remove('show'); }, 4000);
+      }
+    }
     $('nbBtnScan').addEventListener('click', async function () {
-      if (!navigator.bluetooth) { nbStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      if (!navigator.bluetooth) { nbVisibleStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      nbVisibleStatus('正在扫描附近九号车机…（约 4 秒）');
       try {
         // b131：过滤扫描同时接受九号经典命名（Ninebot-*/Segway-*，机械式二代等老车型用这套名），
         // 否则只能靠「全量扫描」才能选到它们。
@@ -1067,14 +1079,44 @@
         known.push({ namePrefix: 'Segway' });
         var dev = await navigator.bluetooth.requestDevice({ filters: known, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
         await doConnect(dev);
-      } catch (e) { nbStatus('扫描/连接取消：' + e.message); }
+      } catch (e) { nbVisibleStatus('扫描/连接取消：' + e.message); }
     });
     $('nbBtnScanAll').addEventListener('click', async function () {
-      if (!navigator.bluetooth) { nbStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      if (!navigator.bluetooth) { nbVisibleStatus('当前浏览器不支持 Web Bluetooth'); return; }
+      nbVisibleStatus('正在全量扫描附近设备…（约 4 秒）');
       try {
         var dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
         await doConnect(dev);
-      } catch (e) { nbStatus('扫描/连接取消：' + e.message); }
+      } catch (e) { nbVisibleStatus('扫描/连接取消：' + e.message); }
+    });
+    // v1.0.2：扫描诊断——无视一切状态，直接打印桥接注入/原生蓝牙/扫描统计到可见 toast + 控制台。
+    var scanDiagBtn = $('nbBtnScanDiag');
+    if (scanDiagBtn) scanDiagBtn.addEventListener('click', function () {
+      var lines = ['=== Shell 扫描诊断 ==='];
+      lines.push('运行环境：' + (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge ? 'Shell WebView（桥接已注入）' : '普通浏览器'));
+      lines.push('navigator.bluetooth：' + (!!navigator.bluetooth));
+      var poly = window.__nbPolyfill;
+      if (!poly || !poly.scanDiag) {
+        lines.push('polyfill v1.0.2 未加载：请确认页面已刷新到新版（旧版无诊断接口）');
+        lines.forEach(function (l) { console.log(l); });
+        nbVisibleStatus('扫描诊断：polyfill 未加载，请重开 App');
+        return;
+      }
+      poly.scanDiag().then(function (d) {
+        var n = d.native || {};
+        lines.push('原生蓝牙就绪(poweredOn)：' + n.poweredOn);
+        lines.push('扫描进行中：' + n.scanning + ' 本轮发现设备：' + n.deviceCount);
+        lines.push('上次扫描：' + (n.lastScanAt || '无') + ' 耗时 ' + (n.lastScanMs || 0) + 'ms 发现 ' + (n.lastScanCount || 0) + ' 台');
+        if (n.lastError) lines.push('上次错误：' + n.lastError);
+        lines.push('--- 原生/JS 事件日志（最近）---');
+        (d.log || []).slice(-12).forEach(function (l) { lines.push(l); });
+        lines.forEach(function (l) { console.log(l); });
+        nbVisibleStatus('扫描诊断已输出到控制台 + 上方提示（PowerShell 日志请贴控制台输出）');
+      }).catch(function (e) {
+        lines.push('诊断调用失败：' + e.message);
+        lines.forEach(function (l) { console.log(l); });
+        nbVisibleStatus('扫描诊断失败：' + e.message);
+      });
     });
     $('nbBtnDisconnect').addEventListener('click', function () {
       if (session) session.disconnect();

@@ -29,6 +29,9 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
         transport.eventLog = { [weak self] text in
             self?.emit(["type": "state", "state": text])
         }
+        transport.onPoweredOn = { [weak self] in
+            self?.flushPendingScanIfNeeded()
+        }
         transport.onDeviceDiscovered = { [weak self] dev in
             guard let self else { return }
             let id = dev.id.uuidString
@@ -55,11 +58,27 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
         guard message.name == "nbBridge",
               let body = message.body as? [String: Any],
               let cmd = body["cmd"] as? String else { return }
-        let cb = body["cb"] as? Int ?? -1
+        // JS Number 经 WKWebView 桥接后可能是 NSNumber/Double，直接 as? Int 会失败成 -1
+        // 导致 callback 静默丢弃（cb>=0 守卫）——这正是「点扫描没反应」的根因之一。
+        let cb: Int
+        if let n = body["cb"] as? NSNumber { cb = n.intValue }
+        else if let d = body["cb"] as? Double { cb = Int(d) }
+        else { cb = body["cb"] as? Int ?? -1 }
         switch cmd {
         case "scan":
             let ninebotOnly = body["ninebotOnly"] as? Bool ?? true
             handleScan(cb: cb, ninebotOnly: ninebotOnly)
+        case "diag":
+            // v1.0.2：扫描诊断——把原生侧状态回传网页，供「扫描诊断」按钮打印。
+            callback(cb, ok: true, data: [
+                "poweredOn": transport.isPoweredOn,
+                "scanning": scanCallbackId != nil,
+                "lastScanAt": lastScanAt,
+                "lastScanCount": lastScanCount,
+                "lastScanMs": lastScanMs,
+                "lastError": lastScanError,
+                "deviceCount": scanDevices.count
+            ])
         case "connect":
             let id = body["id"] as? String ?? ""
             handleConnect(cb: cb, id: id)
@@ -91,14 +110,50 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
     private func handleScan(cb: Int, ninebotOnly: Bool) {
         scanTimer?.invalidate()
         scanDevices.removeAll()
+        lastScanError = ""
+        lastScanAt = ISO8601DateFormatter().string(from: Date())
+
+        // v1.0.2：蓝牙未就绪（App 刚启动 CBCentralManager 尚未 poweredOn）时，
+        // 旧代码 startDeviceScan 直接 return，扫描被静默吞掉，4 秒后只回空列表——
+        // 用户看到的就是「点了没反应」。这里登记待办，等 poweredOn 回调再自动开扫。
+        guard transport.isPoweredOn else {
+            pendingScan = (cb, ninebotOnly)
+            scanCallbackId = cb
+            emit(["type": "state", "state": "蓝牙初始化中，就绪后自动开始扫描…"])
+            // 兜底：8 秒仍未就绪则明确报错，不再无限等待。
+            scanTimer = Timer.scheduledTimer(withTimeInterval: 8.0, repeats: false) { [weak self] _ in
+                guard let self, self.pendingScan != nil else { return }
+                self.pendingScan = nil
+                self.scanCallbackId = nil
+                self.lastScanError = "蓝牙未就绪（未授权或未开启）"
+                self.callback(cb, ok: false, data: ["message": "蓝牙未就绪：请打开手机蓝牙，并在 iOS 设置中允许本 App 使用蓝牙"])
+            }
+            return
+        }
+        startScanNow(cb: cb, ninebotOnly: ninebotOnly)
+    }
+
+    /// CBCentralManager 变为 poweredOn 后，若之前有排队的手选扫描则立即补做。
+    func flushPendingScanIfNeeded() {
+        guard let p = pendingScan, transport.isPoweredOn else { return }
+        pendingScan = nil
+        scanTimer?.invalidate()
+        startScanNow(cb: p.cb, ninebotOnly: p.ninebotOnly)
+    }
+
+    private func startScanNow(cb: Int, ninebotOnly: Bool) {
         scanCallbackId = cb
+        scanStartedAt = Date()
+        emit(["type": "state", "state": ninebotOnly ? "正在扫描附近九号车机…" : "正在全量扫描附近设备…"])
         transport.startDeviceScan(ninebotOnly: ninebotOnly)
         // 4 秒汇总：足够发现附近车机，又不让 UI 等太久。
         scanTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
             guard let self, let cb = self.scanCallbackId else { return }
             self.scanCallbackId = nil
             self.transport.stopDeviceScan()
+            self.lastScanMs = Int(Date().timeIntervalSince(self.scanStartedAt ?? Date()) * 1000)
             let list = self.scanDevices.values.map { ["id": $0.id, "name": $0.name, "rssi": $0.rssi] as [String: Any] }
+            self.lastScanCount = list.count
             self.callback(cb, ok: true, data: ["devices": list])
         }
     }
@@ -119,6 +174,14 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
     }
 
     private var pendingConnectCallback: Int?
+
+    // v1.0.2：扫描诊断状态（供 diag 命令回传）
+    private var lastScanAt: String = ""
+    private var lastScanCount: Int = 0
+    private var lastScanMs: Int = 0
+    private var lastScanError: String = ""
+    private var scanStartedAt: Date?
+    private var pendingScan: (cb: Int, ninebotOnly: Bool)?
 
     // MARK: - JS 回调 / 事件
 

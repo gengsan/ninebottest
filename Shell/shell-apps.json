@@ -8,13 +8,13 @@
       "description": "内嵌网页版 + 原生蓝牙桥接。支持配对/认证/遥测/固件刷写/BMS/限速/多车密钥库，网页资源可热更新，无需重装 IPA。",
       "versions": [
         {
-          "version": "1.0.1",
-          "build": 2,
-          "date": "2026-12-21T08:55:44Z",
-          "size": 11958396,
-          "sha256": "5c82b73bed53d139ab54393bd8f03b77076fc364988df1edf669a06d1dbd792a",
+          "version": "1.0.2",
+          "build": 3,
+          "date": "2026-12-21T08:09:41Z",
+          "size": 11229161,
+          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
-          "localizedDescription": "修复桌面图标缺失；内嵌网页全量功能 + JS Bridge 原生蓝牙 + 热更新框架。"
+          "localizedDescription": "修复扫描无反应：桥接 cb 解析、蓝牙未就绪排队补扫、扫描可见反馈与诊断按钮；App 升级强制刷新内嵌网页。"
         }
       ]
     }

@@ -15,24 +15,41 @@ final class HotUpdater {
         return d.appendingPathComponent("web", isDirectory: true)
     }
     private var versionFile: URL { docsWeb.appendingPathComponent(".version") }
+    /// 独立标记：记录已应用的 bundle 基线版本，与热更新的 .version 分离，避免热更新后被误判为需回滚。
+    private var bundleMarkFile: URL { docsWeb.appendingPathComponent(".bundle_version") }
 
     var localVersion: String {
         (try? String(contentsOf: versionFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
     }
+    private var appliedBundleVersion: String {
+        (try? String(contentsOf: bundleMarkFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "0"
+    }
 
-    /// 首次启动：复制 Bundle/webroot → Documents/web。返回是否可用。
+    /// 随 App 内嵌的网页基线版本。App 升级时版本号变化 → 强制用 bundle 覆盖 Documents/web，
+    /// 否则老用户永远停留在旧 JS（ensureBaseline 原本只在目录不存在时复制）。
+    /// 每次随 IPA 更新网页资源都要同步升这个值。
+    static let bundleWebVersion = "1.0.2"
+
+    /// 首次启动：复制 Bundle/webroot → Documents/web。App 升级时强制刷新基线。返回是否可用。
     @discardableResult
     func ensureBaseline() -> Bool {
         guard let bundled = Bundle.main.url(forResource: "webroot", withExtension: nil) else {
             NSLog("[HotUpdater] bundle webroot missing")
             return false
         }
-        if !fm.fileExists(atPath: docsWeb.path) {
+        let needCopy = !fm.fileExists(atPath: docsWeb.path)
+            || !fm.fileExists(atPath: docsWeb.appendingPathComponent("index.html").path)
+            || appliedBundleVersion != Self.bundleWebVersion
+        if needCopy {
             do {
+                if fm.fileExists(atPath: docsWeb.path) {
+                    try fm.removeItem(at: docsWeb)   // 全静态资源，可安全整体替换
+                }
                 try fm.createDirectory(at: docsWeb.parentDirectory, withIntermediateDirectories: true)
                 try fm.copyItem(at: bundled, to: docsWeb)
-                try "1.0.0".write(to: versionFile, atomically: true, encoding: .utf8)
-                NSLog("[HotUpdater] baseline copied to Documents/web")
+                try Self.bundleWebVersion.write(to: bundleMarkFile, atomically: true, encoding: .utf8)
+                try Self.bundleWebVersion.write(to: versionFile, atomically: true, encoding: .utf8)
+                NSLog("[HotUpdater] baseline synced to Documents/web (v\(Self.bundleWebVersion))")
             } catch {
                 NSLog("[HotUpdater] baseline copy failed: \(error)")
                 return false
@@ -102,7 +119,7 @@ final class HotUpdater {
             if failed { completion(false); return }
             do {
                 // 用 staging 里的内容补齐未变更文件（从旧 docsWeb 复制），再整体替换。
-                for name in ["index.html", "style.css", "nbprotocol.js", "ndash-themes.js", "install-latest.js", "webble-polyfill.js"] {
+                for name in ["index.html", "style.css", "nbprotocol.js", "ndash-themes.js", "install-latest.js", "webble-polyfill.js", ".bundle_version", "web-manifest.json"] {
                     let dst = staging.appendingPathComponent(name)
                     if !FileManager.default.fileExists(atPath: dst.path) {
                         let src = self.docsWeb.appendingPathComponent(name)

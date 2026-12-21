@@ -18,6 +18,8 @@ const W = __dirname;
 const read = f => fs.readFileSync(path.join(W, f), 'utf8');
 
 const poly = read('MzMixKitShell/webroot/webble-polyfill.js');
+const nbdebugSrc = read('MzMixKitShell/webroot/nbdebug.js');
+const nbdebugRead = function () { return nbdebugSrc; };
 const bridge = read('MzMixKitShell/BLE/NBBridge.swift');
 const transport = read('MzMixKitShell/BLE/CoreBluetoothTransport.swift');
 const hotupd = read('MzMixKitShell/Web/HotUpdater.swift');
@@ -114,6 +116,37 @@ for (const f of ['配对', '遥测', 'OTA', 'BMS', '限速', '连续刷新', '�
 }
 check('契约声明网页零改动', /零改动/.test(contract));
 check('契约声明协议留 JS', /协议层留在 JS/.test(contract));
+
+console.log('--- 7. v1.0.2 扫描无反应修复 ---');
+const bridgeSrc = read('MzMixKitShell/BLE/NBBridge.swift');
+const transportSrc = read('MzMixKitShell/BLE/CoreBluetoothTransport.swift');
+// 原生层
+check('cb 兼容 NSNumber/Double', /as\? NSNumber \{ cb = n\.intValue \}/.test(bridgeSrc) && /as\? Double \{ cb = Int\(d\) \}/.test(bridgeSrc));
+check('新增 diag 命令', /case "diag"/.test(bridgeSrc));
+check('扫描未就绪排队不静默吞', /pendingScan = \(cb, ninebotOnly\)/.test(bridgeSrc) && /flushPendingScanIfNeeded/.test(bridgeSrc));
+check('未就绪 8 秒兜底报错', /8\.0, repeats: false/.test(bridgeSrc) && /蓝牙未就绪/.test(bridgeSrc));
+check('扫描开始有状态事件', /正在扫描附近九号车机/.test(bridgeSrc) && /正在全量扫描/.test(bridgeSrc));
+check('扫描完成有可见日志', /扫描完成，发现/.test(poly));
+check('记录扫描耗时与设备数', /lastScanMs = Int/.test(bridgeSrc) && /lastScanCount = list\.count/.test(bridgeSrc));
+check('poweredOn 回调补做扫描', /onPoweredOn\?\(\)/.test(transportSrc) && /onPoweredOn = \{ \[weak self\]/.test(bridgeSrc));
+// polyfill 层
+check('__nbBLEEvent 处理 state 事件', /ev\.type === 'state'/.test(poly));
+check('__nbBLEEvent 处理 adv 事件', /ev\.type === 'adv'/.test(poly));
+check('扫描日志缓冲 + toast', /function pushScanLog/.test(poly) && /function shellToast/.test(poly));
+check('requestDevice 立即反馈', /shellToast\(ninebotOnly/.test(poly));
+check('Promise 超时兜底', /function withTimeout/.test(poly) && /withTimeout\(call\('scan'/.test(poly));
+check('空结果明确提示', /未发现车机：请确认车辆通电、蓝牙开启/.test(poly));
+check('scanDiag 诊断接口', /scanDiag: function/.test(poly) && /bridgeInjected/.test(poly));
+// 网页层
+check('扫描按钮可见反馈', /function nbVisibleStatus/.test(nbdebugRead()));
+check('扫描诊断按钮绑定', /\$\('nbBtnScanDiag'\)/.test(nbdebugRead()));
+check('诊断按钮在 HTML', /id="nbBtnScanDiag"/.test(html));
+check('Shell 缓存戳独立', /shell-b102/.test(html));
+// 热更新基线
+check('bundle 基线版本常量', /bundleWebVersion = "1\.0\.2"/.test(hotupd));
+check('独立 bundle 标记文件', /bundleMarkFile/.test(hotupd) && /appliedBundleVersion/.test(hotupd));
+check('App 升级强制刷新基线', /appliedBundleVersion != Self\.bundleWebVersion/.test(hotupd));
+check('热更新保留标记文件', /"\.bundle_version"/.test(hotupd));
 
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
 process.exit(fail ? 1 : 0);

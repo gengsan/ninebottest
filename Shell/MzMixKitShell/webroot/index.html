@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MzMixKit Web Console · NB 蓝牙控制台</title>
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
-<link rel="stylesheet" href="style.css?v=web-b137">
+<link rel="stylesheet" href="style.css?v=shell-b102">
 </head>
 <body>
 <div class="app">
@@ -175,7 +175,7 @@
   </section>
 
   <footer>
-    <span>MzMixKit Web Console · b137 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
+    <span>MzMixKit Web Console · shell-b102 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
     <span>主题移植自 zyfzsi/NinebotDash v1.6.6 (GPL-3.0)</span>
   </footer>
 </div>
@@ -194,6 +194,8 @@
       <button class="btn" id="nbBtnScanAll">无过滤扫描</button>
       <button class="btn btn-ghost" id="nbBtnDisconnect" disabled>断开连接</button>
     </div>
+    <button class="btn btn-ghost" id="nbBtnScanDiag">扫描诊断（排查扫描没反应）</button>
+    <div class="hint">若点「扫描附近车辆」没反应，先点「扫描诊断」：它会打印桥接是否注入、原生蓝牙是否就绪、上次扫描耗时与发现设备数、最近事件日志（输出到浏览器控制台和顶部提示）。</div>
     <div class="nb-key-row">
       <label class="field"><span>本机配对密钥（16B hex，可选）</span><input id="nbKeyHex" placeholder="留空则使用本机保存的密钥" spellcheck="false"></label>
       <div class="btn-row">
@@ -223,10 +225,10 @@
 
 <script src="webble-polyfill.js"></script>
 <script src="vendor/crypto-js.min.js"></script>
-<script src="nbprotocol.js?v=web-b137"></script>
-<script src="nbdebug.js?v=web-b137"></script>
-<script src="ndash-themes.js?v=web-b137"></script>
-<script src="app.js?v=web-b137"></script>
-<script src="install-latest.js?v=web-b137"></script>
+<script src="nbprotocol.js?v=shell-b102"></script>
+<script src="nbdebug.js?v=shell-b102"></script>
+<script src="ndash-themes.js?v=shell-b102"></script>
+<script src="app.js?v=shell-b102"></script>
+<script src="install-latest.js?v=shell-b102"></script>
 </body>
 </html>
