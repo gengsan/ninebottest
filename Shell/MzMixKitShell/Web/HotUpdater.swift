@@ -92,7 +92,7 @@ final class HotUpdater {
                 // 防目录穿越：只接受简单文件名（可含 vendor/ 等子目录，但不含 ..）
                 let safe = name.replacingOccurrences(of: "..", with: "")
                 let dest = staging.appendingPathComponent(safe)
-                try? fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? data.write(to: dest)
             }.resume()
         }
@@ -104,16 +104,16 @@ final class HotUpdater {
                 // 用 staging 里的内容补齐未变更文件（从旧 docsWeb 复制），再整体替换。
                 for name in ["index.html", "style.css", "nbprotocol.js", "ndash-themes.js", "install-latest.js", "webble-polyfill.js"] {
                     let dst = staging.appendingPathComponent(name)
-                    if !fm.fileExists(atPath: dst.path) {
+                    if !FileManager.default.fileExists(atPath: dst.path) {
                         let src = self.docsWeb.appendingPathComponent(name)
-                        if fm.fileExists(atPath: src.path) { try fm.copyItem(at: src, to: dst) }
+                        if FileManager.default.fileExists(atPath: src.path) { try FileManager.default.copyItem(at: src, to: dst) }
                     }
                 }
                 try version.write(to: staging.appendingPathComponent(".version"), atomically: true, encoding: .utf8)
-                if fm.fileExists(atPath: self.docsWeb.path) {
-                    try fm.replaceItemAt(self.docsWeb, withItemAt: staging)
+                if FileManager.default.fileExists(atPath: self.docsWeb.path) {
+                    try FileManager.default.replaceItemAt(self.docsWeb, withItemAt: staging)
                 } else {
-                    try fm.moveItem(at: staging, to: self.docsWeb)
+                    try FileManager.default.moveItem(at: staging, to: self.docsWeb)
                 }
                 completion(true)
             } catch {
