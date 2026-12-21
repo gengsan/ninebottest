@@ -10,9 +10,9 @@
         {
           "version": "1.1.1",
           "build": 5,
-          "date": "2026-12-21T08:09:41Z",
-          "size": 11229161,
-          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
+          "date": "2026-12-21T12:53:53Z",
+          "size": 11977576,
+          "sha256": "f805776e2ad1ed7b812d21a03affd0187402c3593357933d0a2d49fa5104e262",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
           "localizedDescription": "瘦壳架构：在线优先加载线上网页并用 WKUserScript 注入蓝牙桥接，本地缓存兜底；30s 轮询 hash 检测网页更新并静默同步，网络恢复自动切回远端。网页更新不再需要升级 IPA。"
         }
