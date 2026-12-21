@@ -10,9 +10,9 @@
         {
           "version": "1.0.2",
           "build": 3,
-          "date": "2026-12-21T08:09:41Z",
-          "size": 11229161,
-          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
+          "date": "2026-12-21T10:11:55Z",
+          "size": 11963972,
+          "sha256": "a8cc983d9bd9ae58b4de3213a908efce49dfce5c4a6f5e19c3e9c145af092869",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
           "localizedDescription": "修复扫描无反应：桥接 cb 解析、蓝牙未就绪排队补扫、扫描可见反馈与诊断按钮；App 升级强制刷新内嵌网页。"
         }
