@@ -16,13 +16,6 @@ struct NBTelemetrySheet: View {
     // MARK: v1.4.6 新增状态
     // 限速读取
     @State private var speedStateText = "—"
-    // BFG 容量档位配置
-    @State private var bfgCapIndex = 2
-    @State private var bfgVoltage = 0
-    @State private var bfgProbeText = "尚未探测"
-    @State private var bfgBusy = false
-    @State private var bfgConfirm = false
-    @State private var bfgConfirmMessage = ""
     // 固件型号 / 车型目录
     @State private var selectedProfile = "未测试固件"
     // 操作列表 / OTA
@@ -40,11 +33,6 @@ struct NBTelemetrySheet: View {
     private var pendingFwLabel: String { pendingFw?.label ?? selectedFwName }
     private var pendingFwBoard: String { pendingFw?.board ?? "DIS" }
 
-    private var bfgProfile: Int { NBBfg.makeProfile(capacityIndex: bfgCapIndex, voltageCode: bfgVoltage) }
-    private var bfgAh: Double {
-        (bfgCapIndex == 5 && bfgVoltage == 2) ? 24.5 : NBBfg.coreAh[bfgCapIndex]
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -58,7 +46,6 @@ struct NBTelemetrySheet: View {
                         telemetryCards
                         speedLockCard
                         speedStateCard
-                        bfgCard
                         firmwareCard
                         otaCard
                         bmsCard
@@ -90,12 +77,6 @@ struct NBTelemetrySheet: View {
             Button("确认写入", role: .destructive) { Task { await runOta() } }
         } message: {
             Text("再次确认：写入 \(pendingFwLabel) 到 \(pendingFwBoard)。此操作不可撤销，写入中请勿断开蓝牙。")
-        }
-        .alert("确认写入 BFG 容量档位", isPresented: $bfgConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("写入", role: .destructive) { Task { await writeBfgProfile() } }
-        } message: {
-            Text(bfgConfirmMessage)
         }
         .onAppear {
             _ = NBSelfTest.run()
@@ -531,49 +512,6 @@ struct NBTelemetrySheet: View {
         }
     }
 
-    /// BFG 容量档位配置
-    private var bfgCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("BFG 容量档位配置").font(.subheadline.weight(.semibold))
-            HStack(spacing: 12) {
-                VStack(alignment: .leading) {
-                    Text("电压档").font(.caption2).foregroundStyle(.gray)
-                    Picker("电压档", selection: $bfgVoltage) {
-                        Text("72V").tag(0); Text("60V").tag(1); Text("48V").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                VStack(alignment: .leading) {
-                    Text("容量档 index（\(Int(bfgAh))Ah）").font(.caption2).foregroundStyle(.gray)
-                    Picker("容量档", selection: $bfgCapIndex) {
-                        ForEach(0..<16, id: \.self) { i in
-                            Text("\(i) · \(Int(NBBfg.coreAh[i]))Ah").tag(i)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-            }
-            Text("目标 Profile = 0x\(String(format: "%02X", bfgProfile))（\(NBBfg.voltageLabel(profile: bfgProfile)) · \(bfgAh)Ah）")
-                .font(.caption.monospaced()).foregroundStyle(.cyan)
-            Text(bfgProbeText).font(.caption2).foregroundStyle(.gray).lineLimit(4)
-            HStack(spacing: 8) {
-                Button("只读探测") { Task { await probeBfg() } }
-                    .buttonStyle(.bordered).tint(.cyan)
-                    .disabled(bfgBusy || otaBusy)
-                Button("写入档位") {
-                    bfgConfirmMessage = "写入 Profile 0x\(String(format: "%02X", bfgProfile))（\(NBBfg.voltageLabel(profile: bfgProfile)) · \(bfgAh)Ah）。容量是离散档位，写后需整车下电静置 10 秒重启并充满一次电收敛。写入以回读为准。"
-                    bfgConfirm = true
-                }
-                .buttonStyle(.bordered).tint(.orange)
-                .disabled(bfgBusy || otaBusy)
-                if bfgBusy { ProgressView().scaleEffect(0.8) }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(hex: 0x111827)))
-    }
-
     /// 固件型号 + 车型目录
     private var firmwareCard: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -681,36 +619,6 @@ struct NBTelemetrySheet: View {
         } catch {
             speedStateText = "读取失败：\(error.localizedDescription)"
         }
-    }
-
-    private func probeBfg() async {
-        bfgBusy = true
-        bfgProbeText = "探测中…"
-        do {
-            let f = try await nb.readRegister(board: 0x10, reg: 0x00, length: 1, timeoutMs: 4000)
-            let profile = f.count >= 8 ? Int(f[7]) : -1
-            if profile >= 0 {
-                bfgCapIndex = (profile >> 4) & 0x0F
-                bfgVoltage = profile & 0x0F
-                bfgProbeText = "当前 Profile=0x\(String(format: "%02X", profile))（\(NBBfg.voltageLabel(profile: profile)) · \(NBBfg.expectedAh(profile: profile))Ah）— 已回填档位"
-            } else {
-                bfgProbeText = "BFG 板 0x10 无应答（可能不支持或 SN 只读）"
-            }
-        } catch {
-            bfgProbeText = "探测失败：\(error.localizedDescription)"
-        }
-        bfgBusy = false
-    }
-
-    private func writeBfgProfile() async {
-        bfgBusy = true
-        do {
-            _ = try await nb.writeBfgProfile(bfgProfile)
-            bfgProbeText = "✅ 写入成功 Profile 0x\(String(format: "%02X", bfgProfile))。请下电静置 10 秒重启并充满一次电收敛。"
-        } catch {
-            bfgProbeText = "写入失败：\(error.localizedDescription)"
-        }
-        bfgBusy = false
     }
 
     private func runOta() async {

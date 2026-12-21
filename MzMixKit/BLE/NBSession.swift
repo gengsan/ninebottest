@@ -487,20 +487,6 @@ final class NBSession: NSObject, ObservableObject, BLETransportDelegate {
         return (lock, Double(raw48) * 0.1)
     }
 
-    /// BFG 计量模块容量档位写入——板 0x10，无内层 [len] 前缀（对齐 writeBfgProfile）
-    func writeBfgProfile(_ profile: Int, timeoutMs: Int = 4000) async throws -> [UInt8] {
-        guard authenticated else { throw NBError.notAuthenticated("车辆尚未完成 Encryption2 认证") }
-        let plain = NBProtocol.buildBoardPlainFrame(board: 0x10, command: 0x02, index: 0x00,
-                                                    data: [UInt8(profile & 0xFF)])
-        log("BFG-WRITE TX：\(nbHex(plain))（板0x10 寄0x00 profile=0x\(String(format: "%02X", profile & 0xFF))）")
-        let p = try newPending(predicate: { f in f.count >= 8 && f[5] == 0x05 && f[4] == 0x10 },
-                               timeoutMs: timeoutMs, isInitial: false)
-        try sendRequest(plain, p)
-        let f = try await awaitPending(p)
-        log("BFG-WRITE ACK bResult=0x\(String(format: "%02X", f[7]))")
-        return f
-    }
-
     /// IAP 帧发送并等待应答（对齐 sendIapAndWait）
     private func sendIapAndWait(board: UInt8, cmd: UInt8, index: UInt8, data: [UInt8],
                                 timeoutMs: Int, stage: String, minAckIndex: Int = -1) async throws -> [UInt8] {

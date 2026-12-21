@@ -2,10 +2,10 @@ import Foundation
 import CryptoKit
 import CommonCrypto
 
-/// NB 固件目录 / 车型目录 / BFG 档位数据 + IAP 工具
+/// NB 固件目录 / 车型目录 / IAP 工具
 /// 移植自 MzMixKitWeb/nbprotocol.js（FIRMWARE_CATALOG / MODEL_ENTRIES）
-/// 与 nbdebug.js（BFG_CORE_AH / BFG_VOLTAGES / iapCrc / md5Bytes）
-/// v1.4.6：对齐网页端「固件型号 / 车型目录 / BFG 容量档位 / 操作列表」。
+/// 与 nbdebug.js（iapCrc / md5Bytes）
+/// v1.4.6：对齐网页端「固件型号 / 车型目录 / 操作列表」。BFG 容量档位已于 b136 删除。
 
 // MARK: - 固件目录
 
@@ -144,38 +144,6 @@ enum NBModelCatalog {
         case "1RDA", "1RDF": return "Mmax2 110P"
         default: return nil
         }
-    }
-}
-
-// MARK: - BFG 容量档位
-
-enum NBBfg {
-    /// 容量档 index 0..15 → Ah（对齐 BFG_CORE_AH）
-    static let coreAh: [Double] = [20, 10.5, 18, 36, 10.5, 26, 14, 38, 13, 22, 39, 45, 46, 55, 52, 18]
-    /// 电压档 code → 标签
-    static func voltageLabel(_ code: Int) -> String {
-        switch code {
-        case 0: return "72V"
-        case 1: return "60V"
-        case 2: return "48V"
-        default: return "未知(\(code))"
-        }
-    }
-
-    /// Profile 解码：低 4 位电压档，高 4 位容量档
-    static func expectedAh(profile: Int) -> Double {
-        let v = profile & 0xFF
-        let voltageCode = v & 0x0F
-        let index = (v >> 4) & 0x0F
-        if voltageCode > 2 { return -1 }
-        if index == 5 && voltageCode == 2 { return 24.5 }
-        return coreAh[index]
-    }
-
-    static func voltageLabel(profile: Int) -> String { voltageLabel(profile & 0x0F) }
-
-    static func makeProfile(capacityIndex: Int, voltageCode: Int) -> Int {
-        ((capacityIndex & 0x0F) << 4 | (voltageCode & 0x0F)) & 0xFF
     }
 }
 
