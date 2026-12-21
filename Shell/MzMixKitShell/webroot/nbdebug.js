@@ -385,7 +385,7 @@
       var dg = ctxInfo.diag || {};
       var devices = sorted();
       var p = nbPoly();
-      var L = ['=== 扫描诊断（web-b143）==='];
+      var L = ['=== 扫描诊断（web-b144）==='];
       L.push('环境：' + ((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge) ? 'Shell WebView（桥接存在）' : '普通浏览器'));
       L.push('模式：' + (ninebotOnly ? '九号车机' : '全部设备') + ' 轮数=' + ctxInfo.rounds + ' 耗时=' + ctxInfo.totalMs + 'ms 发现=' + devices.length);
       L.push('原生：poweredOn=' + dg.poweredOn + ' scanning=' + dg.scanning + ' lastScanAt=' + dg.lastScanAt
@@ -587,6 +587,22 @@
     });
     this.log('GATT 连接 ' + (device.name || '(unnamed)') + ' ' + maskAddress(device.id || ''), 'ble');
     this.server = await device.gatt.connect();
+    // web-b144：原生 connect 回包可能携带真实广播名（LocalName）。广播名是 PRE_COMM 初始掩码的
+    // 密钥材料，与扫描列表里的平台名（GATT 名）不一致时掩码必错 → 车机静默不回 0x5B。
+    if (this.server && this.server.name && this.server.name !== this.name) {
+      this.log('采用原生广播名作为密钥材料：「' + this.server.name + '」（原「' + (this.name || '') + '」）', 'ble');
+      this.rebindName(this.server.name);
+    }
+    // web-b144：打印服务/特征清单（各服务已发现特征），远程判断车机档位（Nordic NUS / 九号定制）
+    try {
+      var svcList = (this.server && this.server.services) || [];
+      if (svcList.length) {
+        this.log('服务清单：' + svcList.map(function (s) {
+          var cs = (s.chars || []).map(function (c) { return String(c.uuid || '').slice(0, 8); }).join(',');
+          return String(s.uuid || '').slice(0, 8) + '[' + (cs || '无特征') + ']';
+        }).join(' '), 'ble');
+      }
+    } catch (_) {}
     // b131：广播名是 PRE_COMM 初始掩码的密钥材料，部分平台 device.name 为空或与广播
     // LocalName 不一致 → 先读 GATT Device Name（0x2A00）兜底，拿到真实名字后重建加密上下文。
     try {
@@ -611,8 +627,9 @@
     // b131：按档位依次尝试通知特征（Nordic UART → 6e400003；九号定制 → 6e400004 优先、6e400003 兜底）
     this.rx = null;
     var rxCandidates = svcUuid === SERVICE_NINEBOT ? [RX_NINEBOT, RX_NINEBOT3] : [RX_NORDIC];
+    var rxUuid = '';
     for (var ri = 0; ri < rxCandidates.length; ri++) {
-      try { this.rx = await svc.getCharacteristic(rxCandidates[ri]); break; } catch (e2) { /* 试下一个 */ }
+      try { this.rx = await svc.getCharacteristic(rxCandidates[ri]); rxUuid = rxCandidates[ri]; break; } catch (e2) { /* 试下一个 */ }
     }
     if (!this.rx) throw new Error('未找到车机通知特征（候选 ' + rxCandidates.join(' / ') + '）');
     var rx = this.rx;
@@ -620,6 +637,7 @@
       var v = e.target.value;
       self.handleNotification(Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength)));
     });
+    this.log('写通道 tx=' + txUuid + ' 通知通道 rx=' + rxUuid, 'ble');
     await rx.startNotifications();
     this.log('通知已启用，开始 Encryption2 身份读取', 'ble');
     return this.precomm();
@@ -1474,7 +1492,8 @@
       nbStatus(conn ? '诊断已输出到运行记录；请把运行记录贴出' : '当前未连接车辆，请先扫码连接再诊断');
     });
     $('nbBtnPair').addEventListener('click', function () {
-      if (!session || !session.identity) { nbStatus('尚未读取到车辆身份'); return; }
+      if (!session) { nbStatus('尚未连接车辆：请先点扫描并选择车机'); return; }
+      if (!session.identity) { nbStatus('车辆身份尚未读取完成（连接/读身份中，约 3~8 秒）；若一直读不到，等下方「连接失败：…」提示'); return; }
       confirmDialog('确认临时配对',
         '配对会更新车辆保存的 BLE 密钥，请在 60 秒内按下车辆按键确认。新密钥保存在本机浏览器 localStorage。',
         function () {
@@ -1492,7 +1511,10 @@
         });
     });
     $('nbBtnLogin').addEventListener('click', async function () {
-      if (!session || !session.identity) { nbStatus('尚未读取到车辆身份'); return; }
+      // web-b144：区分「还没连」「连上但身份还没读到」「身份已读到」三种情况，给出可操作提示
+      //（此前连接中/读取中点击只回「尚未读取到车辆身份」，用户误以为按钮没反应）。
+      if (!session) { nbStatus('尚未连接车辆：请先点扫描并选择车机，等出现 SN 后再用密钥登录'); return; }
+      if (!session.identity) { nbStatus('车辆身份尚未读取完成（连接/读身份中，约 3~8 秒）；若一直读不到，等下方「连接失败：…」提示'); return; }
       var keyHex = ($('nbKeyHex') && $('nbKeyHex').value || '').trim().replace(/\s/g, '');
       // b130：留空时优先密钥库按蓝牙信号匹配（SN 优先、GATT 名兜底），再退旧单槽
       if (!keyHex) {
@@ -1971,6 +1993,9 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    // web-b144：原生 transport 过程日志（TX 写出/通知订阅/写入失败/断链等）经 polyfill state 事件转来，
+    // 写入运行记录随 /logs 上传，远程排查「连接成功但车机不回 PRE_COMM」。
+    global.__nbNativeLog = function (text) { nbLog('[native] ' + text, 'info'); };
     bindEvents();
     nbLog('NinebotDebug Web 已就绪：Encryption2 协议栈 24/24 自测通过，固件目录 ' + Object.keys(NP.FIRMWARE_CATALOG).length + ' 项', 'info');
   });

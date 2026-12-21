@@ -174,6 +174,12 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
             return
         }
         pendingConnectCallback = cb
+        // v1.1.3：连接/握手阶段打开 TX 诊断（写类型/队列/写出帧/通知订阅），过程日志经 state 事件
+        // 上传到网页运行记录（/logs），用于排查「GATT 连上但车机不应答 PRE_COMM」；15 秒后自动关。
+        transport.txDiagnostics = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            self?.transport.txDiagnostics = false
+        }
         transport.connect(identifier: uuid)
         // 连接超时 20s
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
@@ -234,7 +240,10 @@ extension NBBridge: BLETransportDelegate {
             buildServicesSnapshot()
             if let cb = pendingConnectCallback {
                 pendingConnectCallback = nil
-                callback(cb, ok: true, data: ["services": discoveredServices])
+                // v1.1.3：把真实广播名（LocalName 优先）随 connect 回包给网页——PRE_COMM 初始掩码的
+                // 密钥材料。此前网页只拿扫描列表的平台名（GATT 名），两者不同时掩码必错、车机静默。
+                callback(cb, ok: true, data: ["services": discoveredServices,
+                                              "name": transport.advertisedName ?? ""])
             }
         }
         emit(["type": "state", "state": state.rawValue])

@@ -8,11 +8,11 @@
       "description": "瘦壳架构：在线直接加载线上网页（与网页版 100% 一致），自动缓存到本地供离线使用；网页一更新就静默同步、无需重装 IPA。原生蓝牙桥接固化在壳子里，支持配对/认证/遥测/固件刷写/BMS/限速/多车密钥库。",
       "versions": [
         {
-          "version": "1.1.2",
-          "build": 6,
-          "date": "2026-12-21T13:18:10Z",
-          "size": 11990086,
-          "sha256": "be22859c119edf4031cf609f23bb3dac5951b40b059c1b13b23afd16c30aa9ed",
+          "version": "1.1.3",
+          "build": 7,
+          "date": "2026-12-21T08:09:41Z",
+          "size": 11229161,
+          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
           "localizedDescription": "瘦壳架构：在线优先加载线上网页并用 WKUserScript 注入蓝牙桥接，本地缓存兜底；30s 轮询 hash 检测网页更新并静默同步，网络恢复自动切回远端。网页更新不再需要升级 IPA。"
         }

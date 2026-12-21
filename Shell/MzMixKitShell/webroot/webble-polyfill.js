@@ -112,6 +112,11 @@
       var st = ev.state || '';
       pushScanLog('状态：' + st);
       if (/扫描|未就绪|初始化|未授权|权限/.test(st)) shellToast(st);
+      // web-b144：原生 transport 的连接阶段过程日志（TX/通知订阅/写入失败/断开）转交 nbdebug 上传到
+      // 运行记录（/logs），用于远程排查「GATT 连上但车机不应答 PRE_COMM」；扫描类提示噪音不外传。
+      if (/TX|通知|写入|订阅|断开|失败|队列|丢弃|notify|disconnect/i.test(st) && !/正在(扫描|全量)/.test(st)) {
+        if (typeof global.__nbNativeLog === 'function') { try { global.__nbNativeLog(st); } catch (e) {} }
+      }
     } else if (ev.type === 'device') {
       // web-b143：原生扫到一台就推送一台（NBBridge.onDeviceDiscovered → emit）。
       // 网页侧选择器立即把它加进列表，不再等 4 秒/12 秒整轮汇总。
@@ -178,7 +183,8 @@
 
   function makeServer(devInfo) {
     // 设备名特征（0x2A00）由原生在 connect 时通过 services 里的 value 回填
-    var services = (devInfo.services || []).map(function (s) {
+    var rawServices = (devInfo.services || []);
+    var services = rawServices.map(function (s) {
       var chars = (s.chars || []).map(function (c) {
         return makeCharacteristic(c.uuid, c.value);
       });
@@ -186,6 +192,10 @@
     });
     return {
       connected: true,
+      // web-b144：原生 connect 回包携带的真实广播名（LocalName，PRE_COMM 初始掩码的密钥材料）
+      // 与原始服务清单（含每服务已发现的特征 uuid），供页面 rebindName 与打印连接诊断。
+      name: devInfo.name || '',
+      services: rawServices,
       getPrimaryService: function (uuid) {
         var s = services.find(function (x) { return norm(x.uuid) === norm(uuid); });
         if (!s) return Promise.reject(new Error('Service not found: ' + uuid));

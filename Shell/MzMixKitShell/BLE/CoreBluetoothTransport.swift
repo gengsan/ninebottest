@@ -123,6 +123,12 @@ final class CoreBluetoothTransport: NSObject {
         return p.name
     }
 
+    /// v1.1.3：按设备 id 取广播 LocalName（未连接设备也适用，供 scan 结果回传给网页当密钥材料）。
+    func advName(for identifier: UUID) -> String? {
+        if let n = advNames[identifier], !n.isEmpty { return n }
+        return nil
+    }
+
     /// b131：已连接车机的厂商广播信息（协议版本/型号码/SN 长度/通电状态）
     var advertisedInfo: NBAdvInfo? {
         guard let p = peripheral else { return nil }
@@ -499,11 +505,16 @@ extension CoreBluetoothTransport: CBPeripheralDelegate {
             delegate?.transport(self, didFail: error ?? NSError(domain: "BLE", code: -2))
             return
         }
+        // v1.1.3：双档位只激活一个——车机同时暴露 Nordic NUS 与九号定制服务时，此前两个服务
+        // 都会 discoverCharacteristics 并互相覆盖 writeCharacteristic/notifyCharacteristic
+        // （后到者胜），网页却按「优先 NUS」拿到逻辑通道 → 写到了另一档特征、通知订阅错位 →
+        // GATT 连上但车机永远不回 PRE_COMM。对齐网页连接逻辑：有 NUS 只用 NUS，没有才用定制档。
+        let hasNUS = services.contains { $0.uuid == NinebotNUSConstants.serviceUUID }
         for service in services {
             if service.uuid == NinebotNUSConstants.serviceUUID {
                 peripheral.discoverCharacteristics(
                     [NinebotNUSConstants.writeUUID, NinebotNUSConstants.notifyUUID], for: service)
-            } else if service.uuid == NinebotNUSConstants.ninebotServiceUUID {
+            } else if !hasNUS && service.uuid == NinebotNUSConstants.ninebotServiceUUID {
                 // b131：九号定制档位——通知特征 6e400004 优先，0x400003 作为兼容兜底
                 peripheral.discoverCharacteristics(
                     [NinebotNUSConstants.ninebotWriteUUID,
