@@ -16,9 +16,9 @@
         {
           "version": "1.4.24",
           "build": 89,
-          "date": "2026-12-21T05:15:20Z",
-          "size": 0,
-          "sha256": "PLACEHOLDER",
+          "date": "2026-12-21T05:21:14Z",
+          "size": 12178277,
+          "sha256": "2d8105b6f92cd4647806fc1594555f71e078e75029df6bceb35fcee676abffee",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKit-unsigned.ipa",
           "localizedDescription": "b89：移除 BFG 容量档位配置（网页端同步 web-b136）——该容量写档位功能实车未验证、最大仅 55Ah 档，按用户要求双端一并删除；限速状态读取、固件目录（17 款）、OTA、BMS 扫描、连续刷新与配对诊断全部保留。",
           "minOSVersion": "16.0"
