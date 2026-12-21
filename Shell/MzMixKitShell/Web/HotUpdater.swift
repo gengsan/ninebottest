@@ -21,8 +21,11 @@ final class HotUpdater {
     /// 同步轮询间隔（秒）。静态托管无推送能力，30s + 前后台切换已足够接近实时。
     static let pollInterval: TimeInterval = 30
     /// 纳入缓存同步的静态资源（固件体积大，随 IPA 基线更新，不纳入常规同步）。
+    /// web-b141：webble-polyfill.js 也纳入同步——此前离线缓存保留壳子内置旧 polyfill（扫 0 台直接抛错、无诊断），
+    /// 而扫描/选择器现已由 nbdebug.js 承载，polyfill 只需保持与线上一致。
     static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbdebug.js",
-                            "ndash-themes.js", "app.js", "install-latest.js", "vendor/crypto-js.min.js"]
+                            "ndash-themes.js", "app.js", "install-latest.js",
+                            "webble-polyfill.js", "vendor/crypto-js.min.js"]
 
     // MARK: - 本地缓存目录
 
@@ -208,8 +211,8 @@ final class HotUpdater {
             guard let self else { completion(false); return }
             if failed { NSLog("[HotUpdater] sync aborted, old cache kept"); completion(false); return }
             do {
-                // 用旧缓存补齐未变更/未纳入同步的文件；polyfill 始终用壳子内置版，不被覆盖。
-                let carry = ["webble-polyfill.js", ".bundle_version"]
+                // 用旧缓存补齐未变更/未纳入同步的文件（polyfill 现已纳入 syncFiles）。
+                let carry = [".bundle_version"]
                 for name in carry {
                     let dst = staging.appendingPathComponent(name)
                     if !FileManager.default.fileExists(atPath: dst.path) {

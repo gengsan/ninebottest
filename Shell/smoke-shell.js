@@ -78,8 +78,8 @@ check('webroot 含 vendor/crypto-js.min.js', fs.existsSync(path.join(webroot, 'v
 const fwCount = fs.readdirSync(path.join(webroot, 'fw')).filter(f => f.endsWith('.bin')).length;
 check('17 款固件内嵌', fwCount === 17, '实际 ' + fwCount);
 check('index.html 引入 polyfill', /webble-polyfill\.js/.test(html));
-check('polyfill 在 crypto-js 之前', html.indexOf('webble-polyfill') < html.indexOf('crypto-js'));
-check('polyfill 在 nbdebug 之前', html.indexOf('webble-polyfill') < html.indexOf('nbdebug.js'));
+check('polyfill 为线上版脚本标签（b143）', /<script src="webble-polyfill\.js\?v=web-b143">/.test(html));
+check('polyfill 在 nbdebug 之前', html.indexOf('<script src="webble-polyfill') < html.indexOf('<script src="nbdebug.js'));
 check('破解版固件 v19.4 在内', fs.existsSync(path.join(webroot, 'fw/TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin')));
 check('DIS R4 固件在内', fs.existsSync(path.join(webroot, 'fw/DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin')));
 
@@ -137,13 +137,13 @@ check('__nbBLEEvent 处理 adv 事件', /ev\.type === 'adv'/.test(poly));
 check('扫描日志缓冲 + toast', /function pushScanLog/.test(poly) && /function shellToast/.test(poly));
 check('requestDevice 立即反馈', /shellToast\(ninebotOnly/.test(poly));
 check('Promise 超时兜底', /function withTimeout/.test(poly) && /withTimeout\(call\('scan'/.test(poly));
-check('空结果明确提示', /未发现车机：请确认车辆通电、蓝牙开启/.test(poly));
+check('空结果明确提示', /未发现附近车机/.test(poly) && /未发现' \+ \(ninebotOnly \? '九号车机' : '任何 BLE 设备'\)/.test(nbdebugRead()));
 check('scanDiag 诊断接口', /scanDiag: function/.test(poly) && /bridgeInjected/.test(poly));
 // 网页层
 check('扫描按钮可见反馈', /function nbVisibleStatus/.test(nbdebugRead()));
 check('扫描诊断按钮绑定', /\$\('nbBtnScanDiag'\)/.test(nbdebugRead()));
 check('诊断按钮在 HTML', /id="nbBtnScanDiag"/.test(html));
-check('Shell 缓存戳独立', /shell-b102/.test(html));
+check('webroot 基线为线上 b143 版', /web-b143/.test(html) && /\?v=web-b143/.test(html));
 // 热更新基线
 check('bundle 基线版本常量', /bundleWebVersion = "1\.1\.0"/.test(hotupd));
 check('独立 bundle 标记文件', /bundleMarkFile/.test(hotupd) && /appliedBundleVersion/.test(hotupd));
@@ -163,7 +163,7 @@ check('前台触发同步', /willEnterForeground/.test(webview) && /syncFromRemo
 // polyfill 注入
 check('polyfill 用 WKUserScript 注入', /WKUserScript/.test(webview) && /atDocumentStart/.test(webview));
 check('polyfill 从 bundle 读取', /forResource: "webble-polyfill"/.test(webview));
-check('polyfill 幂等守卫', /global\.__nbPolyfill\) return/.test(poly));
+check('polyfill 覆盖式注入（压过壳内旧版）', /Object\.defineProperty\(global\.navigator, 'bluetooth'/.test(poly) && !/global\.__nbPolyfill\) return/.test(poly));
 check('bridge 在 polyfill 前注册', /contentController\.add\(context\.coordinator, name: "nbBridge"\)/.test(webview) && /addUserScript/.test(webview));
 
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');

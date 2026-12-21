@@ -10,14 +10,17 @@
 
   var bridge = global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.nbBridge;
   if (!bridge) return; // 非 Shell 环境，交给浏览器原生 Web Bluetooth
-  // v1.1.0：幂等守卫——壳子既用 WKUserScript 注入，本地基线 index.html 也可能带 <script> 标签，
-  // 两者都执行时第二次直接跳过，避免 navigator.bluetooth 被重复 defineProperty。
-  if (global.__nbPolyfill) return;
+  // web-b138：覆盖式注入——本文件现在随线上网页发布，是蓝牙桥接层的权威版本。
+  // 壳子 v1.1.0 还会用 WKUserScript 在文档开始注入它内置的旧版 polyfill；这里显式覆盖，
+  // 确保「改网页即可修 polyfill bug」成立，无需重装 IPA。
+  // 覆盖发生在新文档 script 标签执行时，此时用户尚未点击扫描，无 pending 回调，重置安全。
 
   var cbSeq = 1;
   var callbacks = Object.create(null);
   var notifyHandlers = {};   // characteristic uuid -> [listener]
   var disconnectHandlers = [];
+  // web-b143：扫描实时发现事件监听（原生 device 事件 → 选择器逐台显示）
+  var deviceListeners = [];
 
   // v1.0.2：原生事件日志缓冲 + 可见反馈。Shell 版 nbStatus/nbLog 的目标 DOM
   // （#nbStatus/#nbLogArea）在网页 b112/b127 已删除，原生 state/adv 事件此前被
@@ -74,6 +77,14 @@
     var c = callbacks[id];
     if (!c) return;
     delete callbacks[id];
+    // web-b142：根因修复——壳子 NBBridge.callback 把整个 {ok, data} 包成第三参传下来
+    // （window.__nbCallback(cb, true, {"ok":true,"data":{...}})）。此前 JS 侧把它直接当 data 用，
+    // 于是 res.devices / res.poweredOn / res.services / data.message 全是 undefined：
+    // 扫描明明扫到设备也永远显示 0 台，diag 字段全 undefined，错误文案全是 undefined。
+    // 这里统一剥掉外壳；同时兼容「只传 data」的形态（只看 boolean ok + 同时有 data 键）。
+    if (data && typeof data === 'object' && data.ok === ok && Object.prototype.hasOwnProperty.call(data, 'data')) {
+      data = data.data;
+    }
     if (ok) c.resolve(data); else c.reject(new Error((data && data.message) || 'BLE 操作失败'));
   };
 
@@ -101,6 +112,14 @@
       var st = ev.state || '';
       pushScanLog('状态：' + st);
       if (/扫描|未就绪|初始化|未授权|权限/.test(st)) shellToast(st);
+    } else if (ev.type === 'device') {
+      // web-b143：原生扫到一台就推送一台（NBBridge.onDeviceDiscovered → emit）。
+      // 网页侧选择器立即把它加进列表，不再等 4 秒/12 秒整轮汇总。
+      var dv = ev.device || {};
+      pushScanLog('发现设备：' + (dv.name || '(无名)') + (dv.rssi != null ? ' rssi=' + dv.rssi : ''));
+      deviceListeners.slice().forEach(function (h) {
+        try { h({ id: dv.id || '', name: dv.name || '', rssi: dv.rssi }); } catch (e) {}
+      });
     } else if (ev.type === 'adv') {
       var d = ev.data || {};
       pushScanLog('广播：' + (d.name || '(无名)') + ' model=' + (d.modelCode == null ? '?' : d.modelCode));
@@ -223,12 +242,15 @@
       return withTimeout(call('scan', { ninebotOnly: ninebotOnly }), 12000, '扫描超时：原生 12 秒未响应，请重开 App 再试').then(function (r) {
         var devices = (r && r.devices) || [];
         pushScanLog('扫描完成，发现 ' + devices.length + ' 台设备');
-        if (!devices.length) {
-          shellToast('未发现车机：请确认车辆通电、蓝牙开启，或改用「无过滤扫描」');
-          throw new Error('未发现车机：请确认车辆通电且靠近手机');
-        }
-        // 设备选择：注入一个原生风格的列表浮层，返回 Promise<device>
-        return pickDevice(devices);
+        // web-b138：无论是否扫到设备都弹浮层，杜绝「点了没反应」。
+        // 无设备时也弹一个带诊断说明+重试的浮层，用户能明确看到扫描确实执行了。
+        return pickDevice(devices, ninebotOnly);
+      }).catch(function (e) {
+        // web-b140：扫描失败（超时/蓝牙未就绪/未授权）必须可见——此前 reject 后页面无 #nbStatus 元素，静默消失。
+        // web-b141：e 可能是字符串/无 message 的对象，安全取文案（此前会打出「扫描失败：undefined」）。
+        var m = (e && e.message) ? e.message : String(e);
+        if (!/取消/.test(m)) shellToast('扫描失败：' + m);
+        throw (e && e.message) ? e : new Error(m);
       });
     },
     getAvailability: function () { return Promise.resolve(true); },
@@ -237,7 +259,7 @@
   };
 
   // 设备选择器浮层（纯 DOM，风格贴近网页，避免依赖原生 UI）
-  function pickDevice(devices) {
+  function pickDevice(devices, ninebotOnly) {
     return new Promise(function (resolve, reject) {
       var old = document.getElementById('nbShellPicker');
       if (old) old.remove();
@@ -245,11 +267,29 @@
       mask.id = 'nbShellPicker';
       mask.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;';
       var box = document.createElement('div');
-      box.style.cssText = 'background:#111827;color:#e5e7eb;border-radius:14px;padding:20px;min-width:280px;max-width:88vw;font-family:inherit;';
+      // web-b141：加 max-height + 滚动——全量扫描设备多时旧版盒子会超出视口，顶部标题/设备行被裁掉看不见。
+      box.style.cssText = 'background:#111827;color:#e5e7eb;border-radius:14px;padding:20px;min-width:280px;max-width:88vw;max-height:84vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-family:inherit;';
       var title = document.createElement('div');
-      title.textContent = '选择车机';
+      title.textContent = devices.length ? ('选择车机（' + devices.length + ' 台）') : '未发现附近车机';
       title.style.cssText = 'font-size:15px;font-weight:600;margin-bottom:12px;';
       box.appendChild(title);
+
+      if (!devices.length) {
+        // web-b138：无结果时给出可操作的诊断说明，而不是静默抛错。
+        var hint = document.createElement('div');
+        hint.style.cssText = 'font-size:12px;color:#9ca3af;line-height:1.7;margin:4px 0 12px;';
+        hint.innerHTML = '请依次确认：<br>1. 车辆已通电（机械式二代需唤醒仪表）<br>2. 手机蓝牙已开启、App 有蓝牙权限<br>3. 车辆靠近手机（1 米内）<br>4. 若机械式二代扫不到，改用「无过滤扫描」';
+        box.appendChild(hint);
+        var retry = document.createElement('button');
+        retry.textContent = '重新扫描';
+        retry.style.cssText = 'display:block;width:100%;margin:6px 0;padding:10px 12px;border-radius:8px;border:1px solid #0ea5e9;background:#0c4a6e;color:#e0f2fe;cursor:pointer;';
+        retry.onclick = function () {
+          cleanup();
+          bluetooth.requestDevice({ acceptAllDevices: !ninebotOnly }).then(resolve, reject);
+        };
+        box.appendChild(retry);
+      }
+
       devices.forEach(function (d) {
         var btn = document.createElement('button');
         btn.textContent = (d.name || '(无名设备)') + '  ' + (d.rssi != null ? d.rssi + 'dBm' : '');
@@ -268,14 +308,18 @@
     });
   }
 
-  // 只在原生 Web Bluetooth 缺失时注入（Shell 环境一定缺失）
-  if (!global.navigator.bluetooth) {
-    Object.defineProperty(global.navigator, 'bluetooth', { value: bluetooth, configurable: true });
-  }
+  // web-b138：覆盖式接管。壳子 WKUserScript 可能已注入旧版 navigator.bluetooth，
+  // 这里无条件覆盖为线上权威版（bridge 守卫已保证只在 Shell 环境执行）。
+  Object.defineProperty(global.navigator, 'bluetooth', { value: bluetooth, configurable: true });
+
+  // web-b140：全局可见提示通道（页面无 #toast 时的兜底）
+  global.__nbToast = shellToast;
 
   // 暴露给调试/冒烟
   global.__nbPolyfill = {
     call: call, makeDevice: makeDevice, norm: norm,
+    // web-b140：页面 nbStatus/nbVisibleStatus 用的可见提示通道（无 #nbStatus 元素时）
+    toast: shellToast,
     // v1.0.2：扫描诊断——返回桥接注入状态 + 原生侧 diag + 本地事件日志
     scanDiag: function () {
       return call('diag', {}).then(function (native) {
@@ -286,6 +330,15 @@
           log: scanLog.slice()
         };
       });
+    },
+    // web-b143：订阅原生实时发现事件；返回取消函数
+    onDevice: function (fn) {
+      if (typeof fn !== 'function') return function () {};
+      deviceListeners.push(fn);
+      return function () {
+        var i = deviceListeners.indexOf(fn);
+        if (i >= 0) deviceListeners.splice(i, 1);
+      };
     },
     scanLog: function () { return scanLog.slice(); }
   };

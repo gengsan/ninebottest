@@ -36,6 +36,8 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
             guard let self else { return }
             let id = dev.id.uuidString
             self.scanDevices[id] = ScanEntry(id: id, name: dev.name, rssi: dev.rssi)
+            // web-b143：扫到一台就立刻推给网页（选择器逐台显示），不再等 4 秒整轮汇总。
+            self.emit(["type": "device", "device": ["id": id, "name": dev.name, "rssi": dev.rssi]])
         }
         transport.onVehicleAdvertisement = { [weak self] name, mfg in
             guard let self, let mfg else { return }
@@ -108,6 +110,14 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
     // MARK: - 命令处理
 
     private func handleScan(cb: Int, ninebotOnly: Bool) {
+        // web-b142：上一轮 scan 仍挂起（连点/换模式并发）时先回包，否则旧 cb 被覆盖后永不回调，
+        // 网页只能干等 12s 超时。网页侧已用 supersede token 规避，这里再兜一层。
+        if let oldCb = scanCallbackId {
+            scanCallbackId = nil
+            pendingScan = nil
+            scanTimer?.invalidate()
+            callback(oldCb, ok: true, data: ["devices": [], "superseded": true])
+        }
         scanTimer?.invalidate()
         scanDevices.removeAll()
         lastScanError = ""
@@ -187,7 +197,12 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
 
     private func callback(_ cb: Int, ok: Bool, data: [String: Any]) {
         guard cb >= 0 else { return }
-        let payload: [String: Any] = ["ok": ok, "data": data]
+        // web-b142：JS 约定第三参就是 data（polyfill `__nbCallback(id, ok, data)`）。
+        // 此前把 {ok, data} 整个 payload 当第三参传下去，网页取 res.devices/res.poweredOn/res.services
+        // 全是 undefined —— 「扫描永远 0 台、diag 全 undefined、错误文案 undefined」的根因。
+        // 网页侧 b142 已做兼容解包；这里改为只传 data，新 IPA 起两端都干净。
+        var payload = data
+        if !ok && payload["message"] == nil { payload["message"] = "BLE 操作失败" }
         guard let json = try? JSONSerialization.data(withJSONObject: payload),
               let s = String(data: json, encoding: .utf8) else { return }
         evaluate("window.__nbCallback(\(cb), \(ok ? "true" : "false"), \(s));")

@@ -161,6 +161,350 @@
     }, 800);
   }
   function nbStatus(msg) { if ($('nbStatus')) $('nbStatus').textContent = msg; nbLog(msg, 'status'); }
+  // web-b140：b112/b127 已删除 #nbStatus/#nbLogArea，nbStatus 在线上页面是静默的。
+  // 补可见通道：扫描/连接的成败与错误一律 toast 出来（Shell 下 bridge 事件也走这里）。
+  function nbVisibleStatus(msg) {
+    nbStatus(msg);
+    var t = document.getElementById('toast');
+    if (t) {
+      t.textContent = msg; t.classList.add('show');
+      clearTimeout(t._timer);
+      t._timer = setTimeout(function () { t.classList.remove('show'); }, 4000);
+    } else if (window.__nbToast) {
+      window.__nbToast(msg);
+    }
+  }
+  // web-b140：可见诊断面板（iOS 上没有控制台，直接把诊断文本画在页面上，可长按复制）
+  function nbShowDiag(lines) {
+    var old = document.getElementById('nbDiagPanel'); if (old) old.remove();
+    var mask = document.createElement('div'); mask.id = 'nbDiagPanel';
+    mask.style.cssText = 'position:fixed;inset:0;z-index:100001;background:rgba(0,0,0,.72);display:flex;align-items:center;justify-content:center;padding:16px;';
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#0b1220;color:#e5e7eb;border:1px solid #334155;border-radius:12px;padding:14px;width:100%;max-width:560px;max-height:80vh;overflow:auto;';
+    var title = document.createElement('div'); title.textContent = '扫描诊断'; title.style.cssText = 'font-weight:700;font-size:15px;margin-bottom:8px;'; box.appendChild(title);
+    var pre = document.createElement('pre'); pre.textContent = lines.join('\n'); pre.style.cssText = 'margin:0 0 10px;white-space:pre-wrap;word-break:break-all;font-size:12px;line-height:1.6;color:#cbd5e1;font-family:ui-monospace,Menlo,monospace;user-select:text;-webkit-user-select:text;'; box.appendChild(pre);
+    var btn = document.createElement('button'); btn.textContent = '关闭'; btn.style.cssText = 'display:block;width:100%;padding:10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#e5e7eb;cursor:pointer;';
+    btn.onclick = function () { if (mask.parentNode) mask.parentNode.removeChild(mask); };
+    box.appendChild(btn);
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+  }
+
+  // ===== web-b141：自带扫描编排 + 设备选择器 =====
+  // 背景：此前扫描流程由 polyfill 的 picker 承载，有两个硬伤：
+  //  ① 壳子离线缓存里的 polyfill 是壳子内置旧版（远离线同步），旧版扫 0 台直接 throw、无诊断；
+  //  ② 原生每轮只扫 4 秒就汇总，车机休眠/慢广播时一轮扫不到就报「未发现」，且不重试。
+  // 现改为本文件直接调 __nbPolyfill.call('scan'/'diag')：多轮扫描合并 + 全程可见反馈 +
+  // 关键诊断写进运行记录（随日志上传）+ 诊断直接画在选择器里，不再依赖 polyfill 版本。
+  function nbErrText(e) {
+    if (e == null) return '未知错误';
+    if (typeof e === 'string') return e;
+    if (e.message) return e.message;
+    try { return JSON.stringify(e); } catch (_) { return String(e); }
+  }
+  function nbWithTimeout(p, ms, msg) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () { if (!done) { done = true; reject(new Error(msg)); } }, ms);
+      p.then(function (v) { if (!done) { done = true; clearTimeout(timer); resolve(v); } },
+             function (e) { if (!done) { done = true; clearTimeout(timer); reject(e); } });
+    });
+  }
+  function nbPoly() {
+    var p = window.__nbPolyfill;
+    return (p && typeof p.call === 'function') ? p : null;
+  }
+
+  // 扫描（实时逐台显示）→ 选择器。返回 Promise<device>；普通浏览器退回原生 Web Bluetooth。
+  // web-b143：用户反馈「扫到一个就显示一个，等全部扫完再显示停顿太久」。改造：
+  //   ① 点击扫描立即弹选择器（不再等 3 轮 × 4s）；顶部状态/诊断实时刷新；
+  //   ② 新 IPA 原生 device 事件逐台推送 → 列表出现一台就能点一台；
+  //      旧 IPA 无 device 事件时，每 500ms 轮询 diag.deviceCount 显示「原生已发现 N 台」，
+  //      每轮 4s scan 返回即把本批设备补进列表（首轮结果 4s 可见，不再等 12s）；
+  //   ③ 用户点选任一设备立即 resolve 并停止后续轮次（可直接连接）。
+  // web-b142：并发保护——扫描阶段再触发另一个扫描时，旧的原生 scan 回调会被新命令覆盖丢失，
+  // 用 token 让旧调用立刻退出、不再干扰 UI。
+  var nbScanToken = 0;
+  var nbActivePicker = null;
+  function nbSuperseded() { var e = new Error('已被新的扫描取代'); e.__nbSuperseded = true; return e; }
+
+  async function nbScanAndPick(ninebotOnly) {
+    var poly = nbPoly();
+    if (!poly) {
+      if (!navigator.bluetooth) throw new Error('当前浏览器不支持 Web Bluetooth');
+      if (ninebotOnly) {
+        var known = NP.MODEL_ENTRIES.map(function (e) { return { namePrefix: e[0] }; });
+        known.push({ namePrefix: 'Ninebot' });
+        known.push({ namePrefix: 'Segway' });
+        return navigator.bluetooth.requestDevice({ filters: known, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
+      }
+      return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
+    }
+    for (;;) {
+      if (nbActivePicker && nbActivePicker.abort) { try { nbActivePicker.abort(); } catch (_) {} nbActivePicker = null; }
+      try {
+        return await nbRunLiveScan(poly, ninebotOnly);
+      } catch (e) {
+        // 选择器里的「继续扫描 / 切换另一模式」：以重试哨兵退出后换模式重新开扫
+        if (e && Object.prototype.hasOwnProperty.call(e, '__retryMode')) { ninebotOnly = e.__retryMode; continue; }
+        throw e;
+      }
+    }
+  }
+
+  // 实时扫描主流程：立即弹选择器，后台多轮 scan，发现即显示
+  function nbRunLiveScan(poly, ninebotOnly) {
+    var myToken = ++nbScanToken;
+    function alive() { return myToken === nbScanToken; }
+    var picker = nbShowLivePicker(ninebotOnly);
+    nbActivePicker = picker;
+    var cancelled = false, offDevice = null, diagTimer = null;
+    function stopBackground() {
+      cancelled = true;
+      if (diagTimer) { clearInterval(diagTimer); diagTimer = null; }
+      if (offDevice) { try { offDevice(); } catch (_) {} offDevice = null; }
+    }
+    // 用户点选/取消/重试 → 立即停掉后台轮次与诊断轮询
+    picker.promise.then(stopBackground, stopBackground);
+    // 新 IPA：原生 device 事件逐台推送
+    if (poly.onDevice) {
+      offDevice = poly.onDevice(function (d) {
+        if (cancelled || !alive()) return;
+        picker.add([d]);
+        picker.status('正在扫描' + (ninebotOnly ? '九号车机' : ' BLE 设备') + '… 已发现 ' + picker.devices().length + ' 台（点选即可连接）');
+      });
+    }
+    (async function () {
+      var diag = {};
+      var rounds = 0, totalMs = 0, errors = [];
+      // 0) 先查一次原生蓝牙就绪态：未就绪立刻给权限指令，不空等
+      var diag0 = {};
+      try { diag0 = await nbWithTimeout(poly.call('diag', {}), 4000, 'diag 超时'); } catch (_) {}
+      if (cancelled || !alive()) return;
+      if (diag0 && diag0.poweredOn === false) {
+        errors.push('原生蓝牙未就绪（poweredOn=false）：请打开手机蓝牙，并在 iOS 设置 → 隐私与安全性 → 蓝牙 中允许「MzMixKit Shell」');
+        nbLog('[scan] 原生蓝牙未就绪 poweredOn=false，跳过扫描', 'error');
+        picker.finish({ errors: errors, diag: diag0, rounds: rounds, totalMs: totalMs });
+        return;
+      }
+      // 1) 500ms 轮询 diag：旧 IPA 没有 device 事件时至少能实时显示「原生已发现 N 台」
+      diagTimer = setInterval(function () {
+        if (cancelled || !alive()) return;
+        poly.call('diag', {}).then(function (d) {
+          if (cancelled || !alive() || !d) return;
+          diag = d;
+          if ((d.deviceCount || 0) > picker.devices().length) {
+            picker.status('正在扫描… 原生已发现 ' + d.deviceCount + ' 台（列表在本轮 4 秒结束时补入）');
+          }
+        }, function () {});
+      }, 500);
+      // 2) 最多 3 轮 scan（每轮 4s）：本轮一返回立刻把设备补进列表，有结果即停
+      for (var r = 1; r <= 3; r++) {
+        if (cancelled || !alive()) return;
+        rounds = r;
+        picker.status('正在扫描' + (ninebotOnly ? '九号车机' : ' BLE 设备') + '…第 ' + r + '/3 轮（每轮约 4 秒）'
+          + (picker.devices().length ? ' · 已发现 ' + picker.devices().length + ' 台（可先点选）' : ''));
+        var t0 = Date.now();
+        try {
+          var res = await nbWithTimeout(poly.call('scan', { ninebotOnly: !!ninebotOnly }), 12000, '扫描超时：原生 12 秒无响应');
+          if (cancelled || !alive()) return;
+          var cost = Date.now() - t0;
+          totalMs += cost;
+          var list = (res && res.devices) || [];
+          if (list.length) picker.add(list);
+          nbLog('[scan] 第' + r + '轮 ' + (ninebotOnly ? 'ninebotOnly' : 'all') + ' 返回 ' + list.length + ' 台 / ' + cost + 'ms'
+                + (list.length ? '：' + list.map(function (d) { return (d.name || '(无名)') + '(' + d.rssi + ')'; }).join('、') : ''), 'info');
+          if (list.length || picker.devices().length) break; // 本批有结果即停止后续轮次，选择器保持可点
+        } catch (err) {
+          if (cancelled || !alive()) return;
+          totalMs += Date.now() - t0;
+          errors.push(nbErrText(err));
+          nbLog('[scan] 第' + r + '轮失败：' + nbErrText(err), 'error');
+          break;
+        }
+      }
+      stopBackground();
+      if (cancelled || !alive()) return;
+      // 3) 收尾：补一次最终 diag 并落汇总日志，选择器状态改为「扫描完成」
+      var diagEnd = {};
+      try { diagEnd = await nbWithTimeout(poly.call('diag', {}), 4000, 'diag 超时'); } catch (_) {}
+      if (cancelled || !alive()) return;
+      if (diagEnd && diagEnd.poweredOn !== undefined) diag = diagEnd;
+      var devices = picker.devices();
+      nbLog('[scan] 汇总 ' + (ninebotOnly ? 'ninebot' : 'all') + ' 轮数=' + rounds + ' 耗时=' + totalMs + 'ms 发现=' + devices.length
+            + ' poweredOn=' + diag.poweredOn + ' lastScanCount=' + diag.lastScanCount + ' lastScanMs=' + diag.lastScanMs
+            + (diag.lastError ? ' lastError=' + diag.lastError : '')
+            + (errors.length ? ' errors=' + errors.join('；') : ''), 'info');
+      picker.finish({ errors: errors, diag: diag, rounds: rounds, totalMs: totalMs });
+    })().catch(function (e) {
+      stopBackground();
+      if (alive()) nbLog('[scan] 后台流程异常：' + nbErrText(e), 'error');
+    });
+    return picker.promise;
+  }
+
+  // 实时设备选择器：先弹出，随 device 事件 / 每轮结果不断追加（按 RSSI 降序，同 id 取更强信号）
+  function nbShowLivePicker(ninebotOnly) {
+    var found = {};
+    var finished = false;
+    var done = false;
+    var errors = [];
+    var ctxInfo = { diag: {}, rounds: 0, totalMs: 0 };
+    var statusText = '正在扫描' + (ninebotOnly ? '九号车机' : '全部 BLE 设备') + '…';
+    var resolvePick, rejectPick;
+    var promise = new Promise(function (res, rej) { resolvePick = res; rejectPick = rej; });
+    var old = document.getElementById('nbShellPicker'); if (old) old.remove();
+    var mask = document.createElement('div');
+    mask.id = 'nbShellPicker';
+    mask.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:14px;';
+    var box = document.createElement('div');
+    box.style.cssText = 'background:#111827;color:#e5e7eb;border:1px solid #334155;border-radius:14px;padding:16px;width:100%;max-width:460px;max-height:84vh;overflow-y:auto;-webkit-overflow-scrolling:touch;font-family:inherit;box-shadow:0 12px 40px rgba(0,0,0,.6);';
+    var titleEl = document.createElement('div');
+    titleEl.style.cssText = 'font-size:15px;font-weight:700;margin-bottom:6px;color:#f1f5f9;';
+    var statusEl = document.createElement('div');
+    statusEl.style.cssText = 'font:11px ui-monospace,Menlo,monospace;color:#94a3b8;line-height:1.6;margin-bottom:8px;word-break:break-all;';
+    var listEl = document.createElement('div');
+    var footEl = document.createElement('div');
+    box.appendChild(titleEl); box.appendChild(statusEl); box.appendChild(listEl); box.appendChild(footEl);
+    mask.appendChild(box);
+    document.body.appendChild(mask);
+    function cleanup() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+    function sorted() {
+      return Object.keys(found).map(function (k) { return found[k]; })
+        .sort(function (a, b) { return (b.rssi == null ? -999 : b.rssi) - (a.rssi == null ? -999 : a.rssi); });
+    }
+    function mkBtn(text, css, fn) {
+      var b = document.createElement('button');
+      b.textContent = text;
+      b.style.cssText = 'display:block;width:100%;margin:6px 0 0;padding:10px 12px;border-radius:9px;font-size:13px;cursor:pointer;' + css;
+      b.onclick = fn;
+      footEl.appendChild(b);
+      return b;
+    }
+    function buildDiagLines() {
+      var dg = ctxInfo.diag || {};
+      var devices = sorted();
+      var p = nbPoly();
+      var L = ['=== 扫描诊断（web-b143）==='];
+      L.push('环境：' + ((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge) ? 'Shell WebView（桥接存在）' : '普通浏览器'));
+      L.push('模式：' + (ninebotOnly ? '九号车机' : '全部设备') + ' 轮数=' + ctxInfo.rounds + ' 耗时=' + ctxInfo.totalMs + 'ms 发现=' + devices.length);
+      L.push('原生：poweredOn=' + dg.poweredOn + ' scanning=' + dg.scanning + ' lastScanAt=' + dg.lastScanAt
+             + ' lastScanCount=' + dg.lastScanCount + ' lastScanMs=' + dg.lastScanMs + ' lastError=' + (dg.lastError || '')
+             + ' deviceCount=' + dg.deviceCount);
+      (errors || []).forEach(function (t) { L.push('错误：' + t); });
+      devices.forEach(function (d) { L.push('设备：' + (d.name || '(无名)') + ' rssi=' + d.rssi + ' id=' + d.id); });
+      (p && p.scanLog ? p.scanLog() : []).slice(-15).forEach(function (t) { L.push('事件：' + t); });
+      return L;
+    }
+    function renderFoot(devices) {
+      footEl.innerHTML = '';
+      (errors || []).forEach(function (t) {
+        var errEl = document.createElement('div');
+        errEl.textContent = '⚠ ' + t;
+        errEl.style.cssText = 'font-size:12px;color:#fca5a5;line-height:1.6;margin-bottom:6px;word-break:break-all;';
+        footEl.appendChild(errEl);
+      });
+      if (finished && !devices.length) {
+        var hint = document.createElement('div');
+        hint.style.cssText = 'font-size:12px;color:#9ca3af;line-height:1.75;margin:2px 0 10px;';
+        hint.innerHTML = '请依次确认：<br>1. 车辆已通电（仪表亮起；休眠时不会广播蓝牙）<br>2. 手机蓝牙已开启，且 iOS 设置 → 隐私与安全性 → 蓝牙 中允许「MzMixKit Shell」<br>3. 车辆靠近手机（1 米内）<br>4. 仍为空可点「继续扫描」；或切换另一模式对照（无过滤会列出所有 BLE 广播，若仍为 0 说明是扫描本身没结果）';
+        footEl.appendChild(hint);
+        var p = nbPoly();
+        var evLog = (p && p.scanLog ? p.scanLog() : []).slice(-10);
+        if (evLog.length) {
+          var pre = document.createElement('pre');
+          pre.textContent = evLog.join('\n');
+          pre.style.cssText = 'margin:4px 0 8px;padding:8px;border-radius:8px;background:#0b1220;border:1px solid #1e293b;font:10px ui-monospace,Menlo,monospace;color:#cbd5e1;white-space:pre-wrap;word-break:break-all;max-height:24vh;overflow:auto;user-select:text;-webkit-user-select:text;';
+          footEl.appendChild(pre);
+        }
+      }
+      function retryWith(mode) {
+        if (done) return;
+        done = true;
+        cleanup();
+        rejectPick({ __retryMode: mode });
+      }
+      if (finished) {
+        if (!devices.length) {
+          mkBtn('继续扫描（' + (ninebotOnly ? '九号车机' : '全部设备') + '）',
+                'border:1px solid #0ea5e9;background:#0c4a6e;color:#e0f2fe;', function () { retryWith(ninebotOnly); });
+          mkBtn(ninebotOnly ? '改扫全部 BLE 设备（无过滤）' : '改扫九号车机',
+                'border:1px solid #0ea5e9;background:#0c4a6e;color:#e0f2fe;', function () { retryWith(!ninebotOnly); });
+          mkBtn('查看完整诊断', 'border:1px solid #475569;background:#1e293b;color:#e5e7eb;', function () { nbShowDiag(buildDiagLines()); });
+        } else {
+          mkBtn('重新扫描', 'border:1px solid #475569;background:#1e293b;color:#e5e7eb;', function () { retryWith(ninebotOnly); });
+        }
+      }
+      mkBtn('取消', 'border:1px solid #374151;background:transparent;color:#9ca3af;', function () {
+        if (done) return;
+        done = true;
+        cleanup();
+        rejectPick(new Error('用户取消选择'));
+      });
+    }
+    function render() {
+      var devices = sorted();
+      titleEl.textContent = devices.length
+        ? ((finished ? '选择设备（' : '正在扫描 · 已发现 ') + devices.length + ' 台' + (finished ? ' · 按信号强弱排序）' : '）'))
+        : (finished ? ('未发现' + (ninebotOnly ? '九号车机' : '任何 BLE 设备')) : '正在扫描' + (ninebotOnly ? '九号车机' : '全部 BLE 设备') + '…');
+      var dg = ctxInfo.diag || {};
+      statusEl.textContent = statusText + (finished
+        ? ' ・ 原生 poweredOn=' + dg.poweredOn + ' ・ lastScanCount=' + (dg.lastScanCount == null ? '?' : dg.lastScanCount)
+          + (dg.lastError ? ' ・ lastError=' + dg.lastError : '')
+        : '');
+      listEl.innerHTML = '';
+      devices.forEach(function (d) {
+        var btn = document.createElement('button');
+        btn.textContent = (d.name || '(无名设备)') + '   ' + (d.rssi != null ? d.rssi + ' dBm' : '');
+        btn.style.cssText = 'display:block;width:100%;margin:6px 0;padding:11px 12px;border-radius:9px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:14px;cursor:pointer;text-align:left;';
+        btn.onclick = function () {
+          if (done) return;
+          done = true;
+          cleanup();
+          var p = nbPoly();
+          try { resolvePick(p && p.makeDevice ? p.makeDevice(d) : null); } catch (e) { rejectPick(e); }
+        };
+        listEl.appendChild(btn);
+      });
+      renderFoot(devices);
+    }
+    render();
+    return {
+      promise: promise,
+      devices: sorted,
+      // 新增设备（device 事件单台 / 每轮 scan 结果批量）：同 id 取更强 RSSI，按信号降序重绘
+      add: function (list) {
+        if (done || finished) return;
+        var changed = false;
+        (list || []).forEach(function (d) {
+          var key = d.id || ((d.name || '') + '@' + d.rssi);
+          if (!found[key]) { found[key] = { id: d.id || '', name: d.name || '', rssi: d.rssi }; changed = true; }
+          else if (d.rssi != null && (found[key].rssi == null || d.rssi > found[key].rssi)) { found[key].rssi = d.rssi; changed = true; }
+        });
+        if (changed) render();
+      },
+      // 只改状态行文字，不重建设备列表（避免 500ms 轮询闪烁/丢焦点）
+      status: function (text) {
+        statusText = text;
+        if (!finished) statusEl.textContent = text;
+      },
+      finish: function (info) {
+        if (done || finished) return;
+        finished = true;
+        ctxInfo = { diag: (info && info.diag) || {}, rounds: (info && info.rounds) || 0, totalMs: (info && info.totalMs) || 0 };
+        errors = (info && info.errors) || [];
+        var n = sorted().length;
+        statusText = n ? ('扫描完成，发现 ' + n + ' 台（点选即可连接）') : '扫描完成：未发现设备';
+        render();
+      },
+      abort: function () {
+        if (done) return;
+        done = true;
+        cleanup();
+        rejectPick(nbSuperseded());
+      }
+    };
+  }
 
   // b102：认证被拒时生成针对性提示——本机密钥很可能已被九号 App 配对覆盖（车机 savedKey 单槽）
   function authRejectHint(e) {
@@ -1057,65 +1401,51 @@
     $('nbProfile').addEventListener('change', function () {
       selectedProfile = this.value; nbStatus('已选择 ' + selectedProfile + ' 固件方案'); refreshButtons();
     });
-    function nbVisibleStatus(msg) {
-      // v1.0.2：#nbStatus/#nbLogArea 在 b112/b127 已从 DOM 删除，nbStatus 静默无效。
-      // 这里补一个可见通道（toast），保证扫描/连接结果用户在 Shell 里一定看得到。
-      nbStatus(msg);
-      var t = document.getElementById('toast');
-      if (t) {
-        t.textContent = msg; t.classList.add('show');
-        clearTimeout(t._timer);
-        t._timer = setTimeout(function () { t.classList.remove('show'); }, 4000);
-      }
-    }
     $('nbBtnScan').addEventListener('click', async function () {
-      if (!navigator.bluetooth) { nbVisibleStatus('当前浏览器不支持 Web Bluetooth'); return; }
-      nbVisibleStatus('正在扫描附近九号车机…（约 4 秒）');
+      // web-b141：扫描改走 nbScanAndPick（多轮合并 + 诊断可见 + 写运行记录）
+      nbVisibleStatus('正在扫描附近九号车机…（每轮约 4 秒）');
       try {
-        // b131：过滤扫描同时接受九号经典命名（Ninebot-*/Segway-*，机械式二代等老车型用这套名），
-        // 否则只能靠「全量扫描」才能选到它们。
-        var known = NP.MODEL_ENTRIES.map(function (e) { return { namePrefix: e[0] }; });
-        known.push({ namePrefix: 'Ninebot' });
-        known.push({ namePrefix: 'Segway' });
-        var dev = await navigator.bluetooth.requestDevice({ filters: known, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
-        await doConnect(dev);
-      } catch (e) { nbVisibleStatus('扫描/连接取消：' + e.message); }
+        var dev = await nbScanAndPick(true);
+        if (dev) await doConnect(dev);
+      } catch (e) { if (!(e && e.__nbSuperseded)) nbVisibleStatus('扫描/连接取消：' + nbErrText(e)); }
     });
     $('nbBtnScanAll').addEventListener('click', async function () {
-      if (!navigator.bluetooth) { nbVisibleStatus('当前浏览器不支持 Web Bluetooth'); return; }
-      nbVisibleStatus('正在全量扫描附近设备…（约 4 秒）');
+      nbVisibleStatus('正在全量扫描附近设备…（每轮约 4 秒）');
       try {
-        var dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SERVICE_NORDIC, SERVICE_NINEBOT] });
-        await doConnect(dev);
-      } catch (e) { nbVisibleStatus('扫描/连接取消：' + e.message); }
+        var dev = await nbScanAndPick(false);
+        if (dev) await doConnect(dev);
+      } catch (e) { if (!(e && e.__nbSuperseded)) nbVisibleStatus('扫描/连接取消：' + nbErrText(e)); }
     });
-    // v1.0.2：扫描诊断——无视一切状态，直接打印桥接注入/原生蓝牙/扫描统计到可见 toast + 控制台。
+    // web-b140：扫描诊断——可见面板展示桥接注入 / 原生蓝牙就绪 / 上次扫描结果 / 事件日志。
     var scanDiagBtn = $('nbBtnScanDiag');
     if (scanDiagBtn) scanDiagBtn.addEventListener('click', function () {
       var lines = ['=== Shell 扫描诊断 ==='];
-      lines.push('运行环境：' + (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge ? 'Shell WebView（桥接已注入）' : '普通浏览器'));
+      var inShell = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge);
+      lines.push('运行环境：' + (inShell ? 'Shell WebView（桥接已注入）' : '普通浏览器'));
       lines.push('navigator.bluetooth：' + (!!navigator.bluetooth));
       var poly = window.__nbPolyfill;
       if (!poly || !poly.scanDiag) {
-        lines.push('polyfill v1.0.2 未加载：请确认页面已刷新到新版（旧版无诊断接口）');
-        lines.forEach(function (l) { console.log(l); });
-        nbVisibleStatus('扫描诊断：polyfill 未加载，请重开 App');
+        lines.push('polyfill 未加载或版本过旧（无 scanDiag 诊断接口）');
+        lines.push('JS 日志：');
+        (poly && poly.scanLog ? poly.scanLog() : ['无']).slice(-15).forEach(function (l) { lines.push('  ' + l); });
+        nbShowDiag(lines);
         return;
       }
+      lines.push('--- JS 扫描日志（最近）---');
+      (poly.scanLog ? poly.scanLog() : []).slice(-15).forEach(function (l) { lines.push('  ' + l); });
+      nbShowDiag(lines);
       poly.scanDiag().then(function (d) {
         var n = d.native || {};
-        lines.push('原生蓝牙就绪(poweredOn)：' + n.poweredOn);
-        lines.push('扫描进行中：' + n.scanning + ' 本轮发现设备：' + n.deviceCount);
+        lines.push('--- 原生返回 ---');
+        lines.push('蓝牙就绪 poweredOn：' + n.poweredOn);
+        lines.push('扫描进行中：' + n.scanning + '（本轮发现 ' + n.deviceCount + ' 台）');
         lines.push('上次扫描：' + (n.lastScanAt || '无') + ' 耗时 ' + (n.lastScanMs || 0) + 'ms 发现 ' + (n.lastScanCount || 0) + ' 台');
         if (n.lastError) lines.push('上次错误：' + n.lastError);
-        lines.push('--- 原生/JS 事件日志（最近）---');
-        (d.log || []).slice(-12).forEach(function (l) { lines.push(l); });
-        lines.forEach(function (l) { console.log(l); });
-        nbVisibleStatus('扫描诊断已输出到控制台 + 上方提示（PowerShell 日志请贴控制台输出）');
+        (d.log || []).slice(-10).forEach(function (l) { lines.push('  ' + l); });
+        nbShowDiag(lines);
       }).catch(function (e) {
-        lines.push('诊断调用失败：' + e.message);
-        lines.forEach(function (l) { console.log(l); });
-        nbVisibleStatus('扫描诊断失败：' + e.message);
+        lines.push('原生诊断调用失败：' + nbErrText(e));
+        nbShowDiag(lines);
       });
     });
     $('nbBtnDisconnect').addEventListener('click', function () {
