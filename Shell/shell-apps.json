@@ -10,9 +10,9 @@
         {
           "version": "1.0.0",
           "build": 1,
-          "date": "2026-12-21T00:00:00Z",
-          "size": 0,
-          "sha256": "",
+          "date": "2026-12-21T08:09:41Z",
+          "size": 11229161,
+          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
           "localizedDescription": "首个 Shell 版：内嵌网页全量功能 + JS Bridge 原生蓝牙 + 热更新框架。"
         }
