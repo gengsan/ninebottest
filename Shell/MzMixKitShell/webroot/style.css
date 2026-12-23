@@ -107,7 +107,7 @@ code { color: var(--accent); }
 .ndash-info { margin: 10px 0; border-color: #a78bfa55; color: #c4b5fd; }
 .log-foot { display: flex; justify-content: space-between; margin-top: 8px; }
 footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
-.toast { position: fixed; left: 50%; bottom: 30px; transform: translate(-50%, 20px); background: #163047; border: 1px solid var(--accent); color: var(--text); padding: 10px 18px; border-radius: 10px; opacity: 0; pointer-events: none; transition: .25s; z-index: 10; }
+.toast { position: fixed; left: 50%; bottom: 30px; transform: translate(-50%, 20px); background: #163047; border: 1px solid var(--accent); color: var(--text); padding: 10px 18px; border-radius: 10px; opacity: 0; pointer-events: none; transition: .25s; z-index: 100000; box-shadow: 0 8px 28px rgba(0,0,0,.55); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 @media (max-width: 900px) { .stat-cards { grid-template-columns: repeat(4, 1fr); } .tool-grid { grid-template-columns: 1fr; } }
 
@@ -147,6 +147,8 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8p
 .nb-sub-title { color: var(--muted); font-size: 12px; font-weight: 700; margin: 10px 0 6px; }
 .nb-model-table { display: flex; flex-wrap: wrap; gap: 5px; max-height: 132px; overflow-y: auto; }
 .nb-model-chip { font: 11px ui-monospace,Consolas,monospace; padding: 3px 8px; border-radius: 6px; background: #162330; border: 1px solid var(--line); color: #a9c6de; }
+/* b148：主推适配车型（2024款 Mz MIX / 机械师二代 MMAX2 110P）高亮 */
+.nb-model-chip-focus { background: #0c3348; border-color: var(--accent); color: #e0f2fe; font-weight: 700; }
 .nb-op-list { display: flex; flex-direction: column; gap: 8px; }
 .nb-op { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px; border-radius: 12px; border: 1px solid #2b2f3a; background: linear-gradient(135deg,#101319,#161a22); color: var(--text); cursor: pointer; transition: .15s; }
 .nb-op:hover:not(:disabled) { border-color: #ee4b56; background: linear-gradient(135deg,#1c1216,#221419); transform: translateY(-1px); }

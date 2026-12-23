@@ -161,6 +161,14 @@
     }, 800);
   }
   function nbStatus(msg) { if ($('nbStatus')) $('nbStatus').textContent = msg; nbLog(msg, 'status'); }
+  // web-b149：通知中心安全入口——任何异常都不影响主 BLE/OTA 流程
+  function nbNotifySafe(type, title, text, opts) {
+    try { if (window.NbNotify) return window.NbNotify.notify(type, title, text, opts); } catch (e) {}
+    return false;
+  }
+  function nbNotifySerial() {
+    try { return (session && session.identity && session.identity.serial) || ''; } catch (e) { return ''; }
+  }
   // web-b140：b112/b127 已删除 #nbStatus/#nbLogArea，nbStatus 在线上页面是静默的。
   // 补可见通道：扫描/连接的成败与错误一律 toast 出来（Shell 下 bridge 事件也走这里）。
   function nbVisibleStatus(msg) {
@@ -385,7 +393,7 @@
       var dg = ctxInfo.diag || {};
       var devices = sorted();
       var p = nbPoly();
-      var L = ['=== 扫描诊断（web-b144）==='];
+      var L = ['=== 扫描诊断（web-b150）==='];
       L.push('环境：' + ((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge) ? 'Shell WebView（桥接存在）' : '普通浏览器'));
       L.push('模式：' + (ninebotOnly ? '九号车机' : '全部设备') + ' 轮数=' + ctxInfo.rounds + ' 耗时=' + ctxInfo.totalMs + 'ms 发现=' + devices.length);
       L.push('原生：poweredOn=' + dg.poweredOn + ' scanning=' + dg.scanning + ' lastScanAt=' + dg.lastScanAt
@@ -455,7 +463,8 @@
       listEl.innerHTML = '';
       devices.forEach(function (d) {
         var btn = document.createElement('button');
-        btn.textContent = (d.name || '(无名设备)') + '   ' + (d.rssi != null ? d.rssi + ' dBm' : '');
+        var focus = NP.focusModelFor(d.name);
+        btn.textContent = (focus ? '★ ' + focus + ' · ' : '') + (d.name || '(无名设备)') + '   ' + (d.rssi != null ? d.rssi + ' dBm' : '');
         btn.style.cssText = 'display:block;width:100%;margin:6px 0;padding:11px 12px;border-radius:9px;border:1px solid #374151;background:#1f2937;color:#e5e7eb;font-size:14px;cursor:pointer;text-align:left;';
         btn.onclick = function () {
           if (done) return;
@@ -978,13 +987,15 @@
     // 实测 37% 电量时回 70.72V（接近满电），明显偏离真实电池电压，仅作对照保留。
     { field: 'voltageAlt', register: 0x33, length: 2, scale: 0.01, label: '电压 0x33 保护板源', unit: 'V' },
     { field: 'odometer', register: 0xB7, length: 4, scale: 0.001, label: '总里程', unit: 'km' },
-    // b84：BMS 基准参数（b83 全车扫描两轮定标候选，值稳定）——板 0x04（主板/BMS 侧）
-    // 0x01=342→34.2Ah（额定容量候选）；0x02=6900→69.0V（满充截止候选，17串×4.06V）；
-    // 0x08=5172→51.72V（放电截止候选，17串×3.04V）；0x11=7174→71.74V（第三路电压源）。
-    { field: 'ratedAh', register: 0x01, board: 0x04, length: 2, scale: 0.1, label: '额定容量 0x04/01', unit: 'Ah' },
-    { field: 'chargeCutoffV', register: 0x02, board: 0x04, length: 2, scale: 0.01, label: '满充截止电压', unit: 'V' },
-    { field: 'dischargeCutoffV', register: 0x08, board: 0x04, length: 2, scale: 0.01, label: '放电截止电压', unit: 'V' },
-    { field: 'voltageBms', register: 0x11, board: 0x04, length: 2, scale: 0.01, label: '电压 0x11 BMS源', unit: 'V' },
+    // b83/b84：板 0x04 是 BLE 桥板，以下 0x01/0x02/0x08/0x11 均为「按数值大小启发式猜测」的命名，
+    // 未经协议确认、也非真正 BMS 板（0x05/0x06/0x07）参数。实测 42% 电量时 0x11=71.74V、
+    // 0x33=73.30V 已高于所谓「满充截止 69V」，且 69/51.72 恰好吻合改 72V 前的 17 串旧参数
+    // （÷17=4.06/3.04V/节）——故 web-b146 起把三项截止/电压标签明确标注「未定标·仅供参考」，
+    // 避免误导；额定容量 0x04/01 为只读遥测镜像（b96 实锤写入不生效），仅保留只读展示。
+    { field: 'ratedAh', register: 0x01, board: 0x04, length: 2, scale: 0.1, label: '额定容量 0x04/01（只读镜像）', unit: 'Ah' },
+    { field: 'chargeCutoffV', register: 0x02, board: 0x04, length: 2, scale: 0.01, label: '满充截止电压（未定标·仅供参考）', unit: 'V' },
+    { field: 'dischargeCutoffV', register: 0x08, board: 0x04, length: 2, scale: 0.01, label: '放电截止电压（未定标·仅供参考）', unit: 'V' },
+    { field: 'voltageBms', register: 0x11, board: 0x04, length: 2, scale: 0.01, label: '电压 0x11（未定标·仅供参考）', unit: 'V' },
     // 板 0x01 剩余容量：1177→11.77Ah，11.77/31.8≈37% 与 0xB5 上报电量一致 → 独立 SOC 交叉验证源
     { field: 'remainingAh', register: 0x3D, length: 2, scale: 0.01, label: '剩余容量', unit: 'Ah' },
     // b93：限速安全锁 DIS 0x93（setLimitSpeed/rLimitSpeed）——值=整数 km/h，0=不限速；
@@ -1020,10 +1031,17 @@
     var self = this;
     if (!this.authenticated) throw new Error('车辆尚未完成 Encryption2 认证，请先配对或登录');
     length = length || 2;
-    // READ_ACK 谓词：cmd=0x04。放宽 source/index 便于探针看到任意回包（哪个板回的、寄几号都记录）
+    // web-b146：READ_ACK 谓词必须同时校验 cmd=0x04 且回包寄存器号 f[6]===请求的 reg。
+    // 旧版只校验 cmd，实测线上 58 对 TX/ACK 出现 1 次错配（请求 0xB1 却收到 0xAF 的回包
+    // 5AA502013E04AF2604），导致 0xB1 电压被显示成 10.62V（实为 0xAF 续航 1062×0.01）。
+    // 现在错号帧由 interim 记日志并丢弃，宁可该项超时显示「无应答」，也绝不张冠李戴。
     var p = this.newPending(function (f) {
-      return f.length >= 7 && f[5] === 0x04;
-    }, timeoutMs || 4000, false);
+      return f.length >= 7 && f[5] === 0x04 && f[6] === reg;
+    }, timeoutMs || 4000, false, function (wrong) {
+      if (wrong && wrong[5] === 0x04 && wrong[6] !== reg) {
+        self.log('丢弃错号 READ_ACK：期望寄0x' + NP.hex([reg]) + ' 实收寄0x' + NP.hex([wrong[6]]) + ' ' + NP.hex(wrong), 'warn');
+      }
+    });
     var plain = NP.buildBoardPlainFrame(board, 0x01, reg, [length]);
     this.log('NB-READ TX：' + NP.hex(plain) + '（板0x' + NP.hex([board]) + ' 寄0x' + NP.hex([reg]) + ' len=' + length + '）', 'tx');
     return this.sendRequest(plain, p).then(function () { return p.promise; }).then(function (f) {
@@ -1241,10 +1259,17 @@
   function setConnPill(state, text) {
     var el = $('nbConnPill');
     if (!el) return;
+    var prev = el.getAttribute('data-state') || 'off';
+    el.setAttribute('data-state', state);
     el.className = 'nb-pill ' + (state === 'auth' ? 'nb-pill-on' : state === 'connected' ? 'nb-pill-wait' : 'nb-pill-off');
     el.textContent = text;
     // b78：连接状态广播给仪表盘标签页（storage 跨页同步）
     try { localStorage.setItem('mzmix.nb.state', JSON.stringify({ state: state, text: text, t: Date.now() })); } catch (e) {}
+    // web-b149：连接状态变化通知（仅在状态真正跃迁时发，避免重复）
+    if (prev !== state) {
+      if (state === 'connected') nbNotifySafe('conn', '已连接车辆', text || '正在读取车辆身份…', { serial: nbNotifySerial(), key: 'conn' });
+      else if (state === 'off' && prev !== 'off') nbNotifySafe('conn', '车辆已断开', text || '蓝牙连接已断开', { serial: nbNotifySerial(), key: 'disc' });
+    }
   }
   // b78：遥测广播给仪表盘标签页（同页 CustomEvent + localStorage 跨页 storage 事件）
   // b132：附带 SN——档位标签需按车型判定（Dz110P Mk2 用 C/F/x1/x2），仪表页据 SN 解码。
@@ -1253,6 +1278,23 @@
     var payload = { field: d.field, value: d.value, raw: d.raw, sn: ser };
     try { localStorage.setItem('mzmix.nb.tele', JSON.stringify({ field: d.field, value: d.value, raw: d.raw, t: Date.now(), sn: ser })); } catch (e) {}
     try { window.dispatchEvent(new CustomEvent('mzmix-nb-tele', { detail: payload })); } catch (e) {}
+    // web-b149：阈值告警通知（去抖在 NbNotify 内部按类型与 key 处理）
+    try {
+      var cfg = window.NbNotify && window.NbNotify.getConfig();
+      if (!cfg || !cfg.enabled) return;
+      var v = d.value;
+      if (d.field === 'batteryPercent' && typeof v === 'number' && v <= cfg.lowBatPct) {
+        nbNotifySafe('lowbat', '电量偏低', '当前电量 ' + v + '%（阈值 ≤ ' + cfg.lowBatPct + '%），请尽快充电', { serial: ser, key: 'lowbat' });
+      } else if (d.field === 'speedKmh' && typeof v === 'number' && v > cfg.speedKmh) {
+        nbNotifySafe('speed', '超速提醒', '当前车速 ' + v.toFixed(1) + ' km/h（阈值 ' + cfg.speedKmh + ' km/h），请减速慢行', { serial: ser, key: 'speed' });
+      } else if ((d.field === 'warnCode' || d.field === 'errorCode') && typeof v === 'number' && v !== 0) {
+        nbNotifySafe('warn', d.field === 'warnCode' ? '车辆告警码' : '车辆错误码',
+          (d.label || d.field) + ' = ' + v + '（非 0），请留意仪表提示', { serial: ser, key: d.field });
+      } else if (d.field === 'tirePressure' && !d.tireEmpty && d.tire && typeof v === 'number' && v > 0 && v < cfg.tireLowBar) {
+        var which = (d.tire.frontBar === v) ? '前轮' : '后轮';
+        nbNotifySafe('tire', '胎压偏低', which + '胎压 ' + v.toFixed(2) + ' bar（阈值 < ' + cfg.tireLowBar + ' bar）', { serial: ser, key: 'tire:' + which });
+      }
+    } catch (e) {}
   }
   function refreshButtons() {
     var auth = !!(session && session.authenticated);
@@ -1346,8 +1388,14 @@
         var onProgress = function (pct, i, n) { updateOta(null, pct, i, n); };
         return (board === 'TFT' ? session.runTftOta(fw.bytes, onStage, onProgress) : session.runDisOta(fw.bytes, onStage, onProgress));
       })
-      .then(function () { finishOta(null); nbStatus('固件写入完成'); })
-      .catch(function (e) { finishOta(e); nbLog('OTA 失败：' + e.message, 'error'); });
+      .then(function () {
+        finishOta(null); nbStatus('固件写入完成');
+        nbNotifySafe('ota', '固件写入完成', name + '（' + board + '）写入成功，仪表可能重启', { serial: nbNotifySerial(), key: 'ota', force: true });
+      })
+      .catch(function (e) {
+        finishOta(e); nbLog('OTA 失败：' + e.message, 'error');
+        nbNotifySafe('ota', '固件写入失败', name + '（' + board + '）：' + e.message, { serial: nbNotifySerial(), key: 'ota', force: true });
+      });
   }
   function doubleConfirm(name, meta, board, customBytes) {
     confirmDialog('确认固件写入 · 第 1 次',
@@ -1367,8 +1415,9 @@
     box.innerHTML = '';
     NP.MODEL_ENTRIES.forEach(function (e) {
       var d = document.createElement('span');
-      d.className = 'nb-model-chip';
-      d.textContent = e[0] + ' ' + e[1];
+      var focus = NP.FOCUS_CODES.indexOf(e[0]) >= 0;
+      d.className = 'nb-model-chip' + (focus ? ' nb-model-chip-focus' : '');
+      d.textContent = (focus ? '★ ' : '') + e[0] + ' ' + e[1];
       box.appendChild(d);
     });
   }
@@ -1934,7 +1983,8 @@
       // b78：SN 广播给仪表盘标签页（车辆信息卡自动填充）
       try { localStorage.setItem('mzmix.nb.sn', id.serial || ''); } catch (e) {}
       var m = NP.modelFind(id.serial);
-      $('nbDeviceMeta').textContent = (m ? m.display + ' (' + m.code + ') · ' : '') + 'SN ' + id.serial + ' · savedKey=' + id.savedKey;
+      var focus = NP.focusModelFor(id.serial);
+      $('nbDeviceMeta').textContent = (focus ? '★ ' + focus + (m ? ' · ' : ' · ') : '') + (m ? m.display + ' (' + m.code + ') · ' : '') + 'SN ' + id.serial + ' · savedKey=' + id.savedKey;
       var auto = NP.autoProfileFor(id.serial);
       if (auto) { selectedProfile = auto; $('nbProfile').value = auto; refreshButtons(); nbStatus('已按 SN 自动切换到 ' + auto + ' 固件方案'); }
       nbLog(id.savedKey ? '车辆已有 BLE 密码（可登录或重新配对）' : '车辆尚未保存 BLE 密码，请先临时配对', 'status');
@@ -1962,6 +2012,7 @@
     };
     session.onAuth = function () {
       setConnPill('auth', '已认证 · 可操作'); nbStatus('车辆认证成功，可执行固件操作'); refreshButtons();
+      nbNotifySafe('auth', '认证成功', '车辆 Encryption2 认证通过，可执行固件操作与遥测读取', { serial: nbNotifySerial(), key: 'auth' });
       closeConnModal();
       // b96：认证成功后默认自动开启连续刷新（接近实时），不再做一次性全量读——
       // 两者共用单请求锁会互相冲突，连续刷新已覆盖全部 14 项（快层 2Hz/中层 2s/慢层 30s）。
@@ -1995,7 +2046,10 @@
   document.addEventListener('DOMContentLoaded', function () {
     // web-b144：原生 transport 过程日志（TX 写出/通知订阅/写入失败/断链等）经 polyfill state 事件转来，
     // 写入运行记录随 /logs 上传，远程排查「连接成功但车机不回 PRE_COMM」。
-    global.__nbNativeLog = function (text) { nbLog('[native] ' + text, 'info'); };
+    // web-b145：浏览器里没有 Node 的 `global` 标识符——此前写 `global.__nbNativeLog = ...` 在
+    // DOMContentLoaded 第一行就抛 ReferenceError: Can't find variable: global，导致 bindEvents()
+    // 从未执行：整页所有按钮（连接车辆/扫描/用密钥登录…）全部无反应。必须用 window。
+    window.__nbNativeLog = function (text) { nbLog('[native] ' + text, 'info'); };
     bindEvents();
     nbLog('NinebotDebug Web 已就绪：Encryption2 协议栈 24/24 自测通过，固件目录 ' + Object.keys(NP.FIRMWARE_CATALOG).length + ' 项', 'info');
   });

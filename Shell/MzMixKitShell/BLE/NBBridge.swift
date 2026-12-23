@@ -102,6 +102,13 @@ final class NBBridge: NSObject, WKScriptMessageHandler {
         case "setKeepAlive":
             // 后台保活由 UIBackgroundModes=bluetooth-central 提供，连接态天然保活。
             callback(cb, ok: true, data: [:])
+        case "sysNotify":
+            // v1.1.4 / web-b150：网页通知中心投递 iOS 系统级本地通知（锁屏/后台可见）。
+            let title = body["title"] as? String ?? "MzMixKit"
+            let text = body["body"] as? String ?? ""
+            let sound = body["sound"] as? Bool ?? true
+            NBNotification.shared.post(title: title, body: text, sound: sound)
+            callback(cb, ok: true, data: [:])
         default:
             callback(cb, ok: false, data: ["message": "unknown cmd \(cmd)"])
         }

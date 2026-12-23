@@ -69,6 +69,8 @@ jobs:
           grep -q "WKUserScript" MzMixKitShell/Web/WebShellView.swift || { echo "ERROR: polyfill WKUserScript injection missing"; exit 1; }
           grep -q "NWPathMonitor" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: network monitor missing"; exit 1; }
           grep -q "SHA256.hash" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: cache hash sync missing"; exit 1; }
+          grep -q "sysNotify" MzMixKitShell/BLE/NBBridge.swift || { echo "ERROR: sysNotify bridge missing"; exit 1; }
+          grep -q "UNUserNotificationCenterDelegate" MzMixKitShell/App/NBNotification.swift || { echo "ERROR: system notification missing"; exit 1; }
           EXP=$(find MzMixKitShell/webroot/fw -maxdepth 1 -name '*.bin' | wc -l | tr -d ' ')
           GOT=$(find "$APP/webroot/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
           echo "embedded firmware: $GOT (expected $EXP)"

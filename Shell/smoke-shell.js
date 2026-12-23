@@ -78,7 +78,7 @@ check('webroot 含 vendor/crypto-js.min.js', fs.existsSync(path.join(webroot, 'v
 const fwCount = fs.readdirSync(path.join(webroot, 'fw')).filter(f => f.endsWith('.bin')).length;
 check('17 款固件内嵌', fwCount === 17, '实际 ' + fwCount);
 check('index.html 引入 polyfill', /webble-polyfill\.js/.test(html));
-check('polyfill 为线上版脚本标签（b144）', /<script src="webble-polyfill\.js\?v=web-b144">/.test(html));
+check('polyfill 为线上版脚本标签（b150）', /<script src="webble-polyfill\.js\?v=web-b150">/.test(html));
 check('polyfill 在 nbdebug 之前', html.indexOf('<script src="webble-polyfill') < html.indexOf('<script src="nbdebug.js'));
 check('破解版固件 v19.4 在内', fs.existsSync(path.join(webroot, 'fw/TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin')));
 check('DIS R4 固件在内', fs.existsSync(path.join(webroot, 'fw/DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin')));
@@ -143,7 +143,7 @@ check('scanDiag 诊断接口', /scanDiag: function/.test(poly) && /bridgeInjecte
 check('扫描按钮可见反馈', /function nbVisibleStatus/.test(nbdebugRead()));
 check('扫描诊断按钮绑定', /\$\('nbBtnScanDiag'\)/.test(nbdebugRead()));
 check('诊断按钮在 HTML', /id="nbBtnScanDiag"/.test(html));
-check('webroot 基线为线上 b144 版', /web-b144/.test(html) && /\?v=web-b144/.test(html));
+check('webroot 基线为线上 b150 版', /web-b150/.test(html) && /\?v=web-b150/.test(html));
 // 热更新基线
 check('bundle 基线版本常量', /bundleWebVersion = "1\.1\.0"/.test(hotupd));
 check('独立 bundle 标记文件', /bundleMarkFile/.test(hotupd) && /appliedBundleVersion/.test(hotupd));
@@ -178,7 +178,7 @@ check('didFinish 收起遮罩', /onReady\(\)/.test(webview) && /pageReady = true
 check('遮罩 15 秒兜底', /deadline: \.now\(\) \+ 15/.test(app));
 check('启动画面底色 #0B0F19', /UILaunchScreen/.test(plist) && /<key>UIColorName<\/key>\s*<string>LaunchBackground<\/string>/.test(plist) && /LaunchBackground\.colorset/.test(apiPush));
 check('assets 根 Contents + 颜色集入推送清单', /Assets\.xcassets\/Contents\.json/.test(apiPush));
-check('版本 1.1.3 / build 7', /<string>1\.1\.3<\/string>/.test(plist) && /"version": "1\.1\.3"/.test(read('shell-apps.json')) && /"build": 7/.test(read('shell-apps.json')));
+check('版本 1.1.4 / build 8', /<string>1\.1\.4<\/string>/.test(plist) && /"version": "1\.1\.4"/.test(read('shell-apps.json')) && /"build": 8/.test(read('shell-apps.json')));
 
 console.log('--- 10. v1.1.3 连接诊断 + 名称材料修复（用密钥连接无反应）---');
 check('transport 有 NUS 时禁用定制档', /let hasNUS = services\.contains/.test(transport) && /else if !hasNUS && service\.uuid == NinebotNUSConstants\.ninebotServiceUUID/.test(transport));
@@ -190,6 +190,21 @@ check('polyfill makeServer 带 name/services', /name: devInfo\.name \|\| ''/.tes
 check('网页 connect 按广播名重建上下文', /this\.rebindName\(this\.server\.name\)/.test(nbdebugRead()));
 check('网页打印服务/通道诊断', /服务清单：/.test(nbdebugRead()) && /写通道 tx=/.test(nbdebugRead()));
 check('登录按钮分级提示', /尚未连接车辆：请先点扫描并选择车机/.test(nbdebugRead()) && /车辆身份尚未读取完成（连接\/读身份中/.test(nbdebugRead()));
+
+console.log('--- 11. v1.1.4 iOS 系统级本地通知（web-b150）---');
+const nbNotif = read('MzMixKitShell/App/NBNotification.swift');
+check('NBNotification.swift 入推送清单', /App\/NBNotification\.swift/.test(apiPush));
+check('NBNotification 遵循 UNUserNotificationCenterDelegate', /UNUserNotificationCenterDelegate/.test(nbNotif));
+check('按需请求通知权限', /requestAuthorization\(options: \[\.alert, \.sound, \.badge\]\)/.test(nbNotif));
+check('本地通知内容 + 立即触发', /UNMutableNotificationContent/.test(nbNotif) && /UNTimeIntervalNotificationTrigger/.test(nbNotif));
+check('前台横幅展示', /willPresent/.test(nbNotif) && /\.banner, \.sound, \.list/.test(nbNotif));
+check('App 启动安装 delegate', /NBNotification\.shared\.install\(\)/.test(app));
+check('NBBridge 处理 sysNotify', /case "sysNotify":/.test(bridge) && /NBNotification\.shared\.post/.test(bridge));
+check('sysNotify 不占用 BLE notify', /case "notify":/.test(bridge) && /case "sysNotify":/.test(bridge));
+check('HotUpdater.syncFiles 含 nbnotify.js', /"nbnotify\.js"/.test(hotupd));
+check('契约文档记录 sysNotify', /\| `sysNotify`/.test(contract));
+check('CI 校验 sysNotify 与系统通知', /grep -q "sysNotify"/.test(read('.github/workflows/build-shell.yml')) && /UNUserNotificationCenterDelegate/.test(read('.github/workflows/build-shell.yml')));
+check('网页基线含 nbnotify.js', /nbnotify\.js\?v=web-b150/.test(html) && fs.existsSync('MzMixKitShell/webroot/nbnotify.js'));
 
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
 process.exit(fail ? 1 : 0);

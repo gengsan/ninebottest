@@ -306,6 +306,20 @@
     return null;
   }
 
+  // b148：主推适配车型中文标签（2024款 Mz MIX + 机械师二代 MMAX2 110P）。
+  // 仅用于扫描列表 / 车型目录 / 设备卡的识别展示，不改变 autoProfileFor 的自动固件方案决策。
+  // 2PDA 与 MzMAX 2025 重码，按上游 selectFirmwareForVehicle 约定标注两者、不自动选方案以免误刷。
+  var FOCUS_CODES = ['0WDA', '1RDA', '1RDF', '2PDA'];
+  function focusModelFor(serial) {
+    var s = normalizeSN(serial);
+    if (s.length < 4) return null;
+    var code = s.substring(0, 4);
+    if (code === '0WDA') return '2024款 Mz MIX';
+    if (code === '1RDA' || code === '1RDF') return '机械师二代 MMAX2 110P';
+    if (code === '2PDA') return '机械师二代 MMAX2 110P / MzMAX 2025（重码）';
+    return null;
+  }
+
   // ---------------- 固件目录（文件名/SHA256/大小/方案） ----------------
   var FIRMWARE_PROFILES = ['MZMIX2024','未测试固件','MZ3 30','Mmax2 110P','MZ MIX 25'];
   var FIRMWARE_CATALOG = {
@@ -327,7 +341,7 @@
     'TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin': { sha256:'6610f143cc2c11b0ede7815db923e775f0751aea42653995b7eb063c02583bfa', size:1791280, label:'TFT 彩屏 v341 原厂', board:'TFT' },
     'TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin': { sha256:'5d0d1864988425474c3e712601915f7e7b07e0c43cdfce8267c58a31862a8310', size:1796400, label:'TFT 电压/电流/功率面板 v17（旧版 · 未实车验证）', board:'TFT' },
     // b134：v19.4 实用菜单面板，官方要求与 DIS v14 R4 配套刷写；实车通讯仍未验证
-    'TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin': { sha256:'f18b363b4e31bec5e6acc3a830b90d7d8941900da47ac7914f30b1b695bedd76', size:1812784, label:'TFT 实用菜单 v19.4（配套 v14 R4 灯效 · 实车通讯未验证）', board:'TFT' }
+    'TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin': { sha256:'3fe2124b494fe8e9a001c9b6fc512995f04c1e97057f73c4704e0db46cd1bed0', size:1812784, label:'TFT 实用菜单 v19.4（配套 v14 R4 灯效 · 实车通讯未验证）', board:'TFT' }
   };
   function sha256Hex(bytes) {
     var u8 = Uint8Array.from(bytes);
@@ -458,6 +472,7 @@
     decodeGear: decodeGear, usesDz110PMk2GearLabels: usesDz110PMk2GearLabels,
     MODEL_ENTRIES: MODEL_ENTRIES, modelFind: modelFind, isKnownSerial: isKnownSerial,
     isVehicleCandidate: isVehicleCandidate, autoProfileFor: autoProfileFor,
+    FOCUS_CODES: FOCUS_CODES, focusModelFor: focusModelFor,
     FIRMWARE_PROFILES: FIRMWARE_PROFILES, FIRMWARE_CATALOG: FIRMWARE_CATALOG,
     sha256Hex: sha256Hex, identifyFirmware: identifyFirmware, profileAssets: profileAssets,
     buildBoardPlainFrame: buildBoardPlainFrame, iapCrc: iapCrc, isIapAckCommand: isIapAckCommand,

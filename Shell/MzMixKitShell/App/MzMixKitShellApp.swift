@@ -5,6 +5,11 @@ struct MzMixKitShellApp: App {
     @StateObject private var updater = HotUpdaterHolder()
     @State private var pageReady = false
 
+    init() {
+        // v1.1.4：安装系统级本地通知 delegate（授权按需在首次 sysNotify 时请求）。
+        NBNotification.shared.install()
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {

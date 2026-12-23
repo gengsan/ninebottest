@@ -23,7 +23,7 @@ final class HotUpdater {
     /// 纳入缓存同步的静态资源（固件体积大，随 IPA 基线更新，不纳入常规同步）。
     /// web-b141：webble-polyfill.js 也纳入同步——此前离线缓存保留壳子内置旧 polyfill（扫 0 台直接抛错、无诊断），
     /// 而扫描/选择器现已由 nbdebug.js 承载，polyfill 只需保持与线上一致。
-    static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbdebug.js",
+    static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbnotify.js", "nbdebug.js",
                             "ndash-themes.js", "app.js", "install-latest.js",
                             "webble-polyfill.js", "vendor/crypto-js.min.js"]
 

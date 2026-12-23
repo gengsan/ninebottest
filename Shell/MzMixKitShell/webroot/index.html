@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MzMixKit Web Console · NB 蓝牙控制台</title>
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
-<link rel="stylesheet" href="style.css?v=web-b144">
+<link rel="stylesheet" href="style.css?v=web-b150">
 </head>
 <body>
 <div class="app">
@@ -110,6 +110,7 @@
         <div class="hint" id="nbProfileLabel">当前固件方案 · 未测试固件</div>
         <div class="nb-model-wrap">
           <div class="nb-sub-title">车型目录（SN 前四位 → 车型，扫描时自动匹配）</div>
+          <div class="hint" style="margin:0 0 8px">★ 重点适配：<b>2024款 Mz MIX</b>（0WDA）与 <b>机械师二代 MMAX2 110P</b>（1RDA / 1RDF / 2PDA）。扫描列表与设备卡会标出中文车型；2PDA 与 MzMAX 2025 重码，固件方案请手动确认。</div>
           <div class="nb-model-table" id="nbModelTable"></div>
         </div>
         <div class="hint" id="nbThirdPartyNote" style="display:none;color:#ffb86b">该方案的「解速」固件为第三方用户上传，来源与完整性由使用者自行确认。</div>
@@ -175,7 +176,7 @@
   </section>
 
   <footer>
-    <span>MzMixKit Web Console · b144 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
+    <span>MzMixKit Web Console · b150 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
     <span>主题移植自 zyfzsi/NinebotDash v1.6.6 (GPL-3.0)</span>
   </footer>
 </div>
@@ -226,11 +227,12 @@
 <script src="vendor/crypto-js.min.js"></script>
 <!-- web-b140：蓝牙桥接层改为线上网页自带（此前仅壳子内置）。必须在 nbdebug.js 之前加载；
      普通浏览器无 bridge 时 polyfill 自动静默，走原生 Web Bluetooth，不受影响。 -->
-<script src="webble-polyfill.js?v=web-b144"></script>
-<script src="nbprotocol.js?v=web-b144"></script>
-<script src="nbdebug.js?v=web-b144"></script>
-<script src="ndash-themes.js?v=web-b144"></script>
-<script src="app.js?v=web-b144"></script>
-<script src="install-latest.js?v=web-b144"></script>
+<script src="webble-polyfill.js?v=web-b150"></script>
+<script src="nbprotocol.js?v=web-b150"></script>
+<script src="nbnotify.js?v=web-b150"></script>
+<script src="nbdebug.js?v=web-b150"></script>
+<script src="ndash-themes.js?v=web-b150"></script>
+<script src="app.js?v=web-b150"></script>
+<script src="install-latest.js?v=web-b150"></script>
 </body>
 </html>
