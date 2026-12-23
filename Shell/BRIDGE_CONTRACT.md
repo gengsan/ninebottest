@@ -43,7 +43,7 @@
 | `getAdv` | `{}` | 回 `{name, mfg:[bytes], modelCode, snLen}` | **补齐网页读不到厂商广播的短板** |
 | `log` | `{level,text}` | 无回调 | 原生日志桥接（可选） |
 | `setKeepAlive` | `{on}` | 回 `{}` | 后台保活（原生 BGTask / 连接保活） |
-| `sysNotify` | `{title, body, sound}` | 回 `{}` | v1.1.4：投递 iOS 系统级本地通知（UNUserNotificationCenter，前台横幅 + 锁屏/后台可见，无需 APNs；首次按需请求权限） |
+| `sysNotify` | `{title, body, sound}` | 回 `{}`（`cb=-1` 时无需回调） | v1.1.4：投递 iOS 系统级本地通知（UNUserNotificationCenter，前台横幅 + 锁屏/后台可见，无需 APNs；首次按需请求权限） |
 
 ## Native → JS 事件（`window.__nbBLEEvent(json)`）
 
