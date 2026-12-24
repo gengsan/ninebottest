@@ -17,6 +17,8 @@ struct WebShellView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
         // 允许 file:// 页面 fetch 同目录固件（离线模式 fw/*.bin）
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        // v1.1.5 客户端准入：UA 追加 MzMixKitShell/1.1.5，主文档与子资源都会带（服务端网关/兜底校验用）。
+        config.applicationNameForUserAgent = HotUpdater.clientUA
 
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "nbBridge")
@@ -129,6 +131,8 @@ struct WebShellView: UIViewRepresentable {
             let url = updater.indexURL(for: mode)
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
             req.httpMethod = "GET"
+            // v1.1.5 客户端准入：带 X-MzShell-Token，服务端校验后下发 mzk_client cookie 供子资源使用。
+            HotUpdater.applyClientAuth(&req)
             webView.load(req)
             NSLog("[Shell] load \(mode.rawValue): \(url.absoluteString)")
         }

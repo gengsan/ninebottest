@@ -160,6 +160,19 @@
         .catch(function () { if ($('nbUploadStatus')) $('nbUploadStatus').textContent = '上传失败（本地保留）'; });
     }, 800);
   }
+  // web-b151：手动密钥支持 32 位 hex 或 16B base64（对齐官方 App {SN}_decrypt 备份粘贴）。
+  function parseKeyInput(s) {
+    var v = (s == null ? '' : String(s)).trim().replace(/\s/g, '');
+    if (!v) return null;
+    if (/^[0-9a-fA-F]{32}$/.test(v)) { var hx = NP.fromHex(v); return hx && hx.length === 16 ? hx : null; }
+    try {
+      var bin = (typeof atob === 'function') ? atob(v) : Buffer.from(v, 'base64').toString('binary');
+      if (bin.length !== 16) return null;
+      var out = [];
+      for (var i = 0; i < bin.length; i++) out.push(bin.charCodeAt(i) & 255);
+      return out;
+    } catch (e) { return null; }
+  }
   function nbStatus(msg) { if ($('nbStatus')) $('nbStatus').textContent = msg; nbLog(msg, 'status'); }
   // web-b149：通知中心安全入口——任何异常都不影响主 BLE/OTA 流程
   function nbNotifySafe(type, title, text, opts) {
@@ -393,7 +406,7 @@
       var dg = ctxInfo.diag || {};
       var devices = sorted();
       var p = nbPoly();
-      var L = ['=== 扫描诊断（web-b150）==='];
+      var L = ['=== 扫描诊断（web-b151）==='];
       L.push('环境：' + ((window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nbBridge) ? 'Shell WebView（桥接存在）' : '普通浏览器'));
       L.push('模式：' + (ninebotOnly ? '九号车机' : '全部设备') + ' 轮数=' + ctxInfo.rounds + ' 耗时=' + ctxInfo.totalMs + 'ms 发现=' + devices.length);
       L.push('原生：poweredOn=' + dg.poweredOn + ' scanning=' + dg.scanning + ' lastScanAt=' + dg.lastScanAt
@@ -712,6 +725,24 @@
     p.requestCounter = ctr;
     this.log('TX ' + NP.hex(plain) + ' (ctr=' + ctr + ')', 'tx');
     return this.writeWire(this.enc.encryptFrame(ctr, plain));
+  };
+  // web-b151：灯效/功率扩展帧（0x70/Fx）走同一 Encryption2 会话，按 index 匹配 0x71 应答。
+  NbSession.prototype.sendExtra = function (index, plain, timeoutMs) {
+    var self = this;
+    if (!this.authenticated) throw new Error('车辆尚未完成 Encryption2 认证，请先配对或登录');
+    var E = window.NbExtras;
+    var pred = E && E.REPLY_PRED && E.REPLY_PRED[index];
+    if (!pred) throw new Error('未登记的扩展协议 index：0x' + NP.hex([index]));
+    var p = this.newPending(function (f) { return pred(f); }, timeoutMs || 4000, false, function (wrong) {
+      if (wrong && wrong[5] === 0x71 && wrong[6] !== index) {
+        self.log('丢弃错号扩展 ACK：期望 0x' + NP.hex([index]) + ' 实收 0x' + NP.hex([wrong[6]]), 'warn');
+      }
+    });
+    this.log('EXTRA TX idx=0x' + NP.hex([index]) + '：' + NP.hex(plain), 'tx');
+    return this.sendRequest(plain, p).then(function () { return p.promise; }).then(function (f) {
+      self.log('EXTRA ACK idx=0x' + NP.hex([index]) + '：' + NP.hex(f), 'rx');
+      return f;
+    }, function (e) { throw new Error('扩展帧 0x' + NP.hex([index]) + ' 失败：' + e.message); });
   };
 
   NbSession.prototype.precomm = function () {
@@ -1308,9 +1339,14 @@
      'nbBtnDisLighting','nbBtnTftPower',
      'nbBtnPickDis','nbBtnWriteDis','nbBtnPickTft','nbBtnWriteTft','nbBtnDisconnect',
      'nbBtnReadTelemetry','nbBtnReadOnce','nbBtnProbeBms','nbBtnCont',
-     'nbBtnLimit25','nbBtnLimitOff','nbBtnReadSpeedLock'].forEach(function (id) {
+     'nbBtnLimit25','nbBtnLimitOff','nbBtnReadSpeedLock',
+     'nbBtnExtraReadAll','nbBtnLightApply','nbBtnLightReset','nbBtnDispCapRead',
+     'nbBtnDispCapToggle','nbBtnPeakSet','nbBtnPeakClear','nbBtnPowerDiag',
+     'nbBtnBreathSet','nbBtnThrottleRead','nbBtnRescueStock'].forEach(function (id) {
       var el = $(id); if (el) el.disabled = otaRunning || (id === 'nbBtnDisconnect' ? !conn : !auth);
     });
+    var rescueBtn = $('nbBtnRescueStock');
+    if (rescueBtn && !rescueTarget) rescueBtn.disabled = true;
     var tftBtn = $('nbBtnTftStock');
     if (tftBtn && !assets.hasTft) { tftBtn.disabled = true; tftBtn.textContent = 'TFT · 彩屏仪表 · 暂无固件'; }
     else if (tftBtn) tftBtn.textContent = 'TFT · 彩屏仪表 · 恢复原厂固件 v341（两次确认）';
@@ -1425,13 +1461,36 @@
     var box = $('nbFwCatalog');
     if (!box) return;
     box.innerHTML = '';
+    // web-b151：按方案分组，点击任意固件直接触发双重确认写入（对齐上游「点击固件开始写入」）。
+    var groups = {};
     Object.keys(NP.FIRMWARE_CATALOG).forEach(function (name) {
       var m = NP.FIRMWARE_CATALOG[name];
-      var row = document.createElement('div');
-      row.className = 'nb-fw-row';
-      row.innerHTML = '<div class="nb-fw-name">' + m.label + '</div><div class="nb-fw-meta">' + name + ' · ' +
-        (m.size / 1024).toFixed(0) + ' KB · ' + m.sha256.slice(0, 16) + '…</div>';
-      box.appendChild(row);
+      var key = m.profile || '其他';
+      if (!groups[key]) groups[key] = [];
+      groups[key].push({ name: name, meta: m });
+    });
+    var cnt = $('nbFwCount');
+    if (cnt) cnt.textContent = Object.keys(NP.FIRMWARE_CATALOG).length + ' 项 · ' + Object.keys(groups).length + ' 方案';
+    NP.FIRMWARE_PROFILES.forEach(function (prof) {
+      var list = groups[prof];
+      if (!list || !list.length) return;
+      var head = document.createElement('div');
+      head.className = 'nb-fw-group';
+      head.textContent = prof + '（' + list.length + '）';
+      box.appendChild(head);
+      list.forEach(function (it) {
+        var m = it.meta;
+        var row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'nb-fw-row nb-fw-btn';
+        row.innerHTML = '<div class="nb-fw-name">' + m.label + '</div><div class="nb-fw-meta">' + it.name + ' · ' +
+          (m.size / 1024).toFixed(0) + ' KB · ' + m.sha256.slice(0, 16) + '…</div>';
+        row.addEventListener('click', function () {
+          if (otaRunning) { nbVisibleStatus('固件写入进行中，请等待完成'); return; }
+          doubleConfirm(it.name, m, m.board);
+        });
+        box.appendChild(row);
+      });
     });
   }
   function renderProfileOptions() {
@@ -1455,9 +1514,244 @@
   // b106：连接认证弹框开关（控件 id 全部保持原样，事件绑定不受影响）
   function openConnModal() { var m = $('nbConnModal'); if (m) m.style.display = 'flex'; }
   function closeConnModal() { var m = $('nbConnModal'); if (m) m.style.display = 'none'; }
+  // ---------------- web-b151：灯效与功率扩展面板（0x70/Fx 加密帧，移植上游 6 协议类）----------------
+  function extraInfo(text) { var el = $('nbExtraInfo'); if (el) el.textContent = text; }
+  function hexColor(s) {
+    var m = /^#?([0-9a-fA-F]{6})$/.exec((s || '').trim());
+    if (!m) throw new Error('颜色须为 #RRGGBB 格式');
+    var v = parseInt(m[1], 16);
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  }
+  function rgbHex(r, g, b) {
+    return '#' + [r, g, b].map(function (x) { return ('0' + (x & 255).toString(16).toUpperCase()).slice(-2); }).join('');
+  }
+  function extraState() {
+    var L = window.NbExtras && window.NbExtras.Lighting;
+    var s = L ? L.defaults() : null;
+    return { lighting: s, dispCap: null, peak: null, diag: null, pbreath: null, throttle: null, inputs: null };
+  }
+  var extraCache = extraState();
+  function bindExtraEvents() {
+    var E = window.NbExtras;
+    if (!E) return;
+    function needAuth() { return requireAuth(); }
+    function stateFromSettings(settings) {
+      var L = E.Lighting;
+      return 'P 档灯：' + L.MODE_NAMES[L.unpackMode(settings.parking.mode)] + ' ' + settings.parking.strobeHz + 'Hz ' +
+        rgbHex(settings.parking.red, settings.parking.green, settings.parking.blue) +
+        ' / 第二色 ' + rgbHex(settings.parking.secondRed, settings.parking.secondGreen, settings.parking.secondBlue) + '\n' +
+        '行车灯：' + L.MODE_NAMES[L.unpackMode(settings.running.mode)] + ' ' + settings.running.strobeHz + 'Hz ' +
+        rgbHex(settings.running.red, settings.running.green, settings.running.blue) +
+        ' / 第二色 ' + rgbHex(settings.running.secondRed, settings.running.secondGreen, settings.running.secondBlue);
+    }
+    function renderExtraInfo() {
+      var lines = ['=== 灯效与功率状态（web-b151）==='];
+      if (extraCache.lighting) lines.push(stateFromSettings(extraCache.lighting));
+      if (extraCache.dispCap != null) lines.push('修复仪表 25 显示：' + (extraCache.dispCap ? '已开启（开机重置）' : '关闭'));
+      if (extraCache.peak) lines.push('功率爆闪：' + (extraCache.peak.settings.enabled ? '启用' : '关闭') +
+        ' · 阈值 ' + extraCache.peak.settings.thresholdPercent + '% · raw/peak=' +
+        extraCache.peak.raw + '/' + extraCache.peak.peak + '（' + extraCache.peak.percent + '%）');
+      if (extraCache.diag) lines.push('功率诊断：归一化=' + extraCache.diag.normalized + ' raw=' + extraCache.diag.raw +
+        ' 除数=' + extraCache.diag.divisor + '（只读采样，不证明 ECU 缓存新鲜）');
+      if (extraCache.pbreath) lines.push('P 档呼吸灯色：' + rgbHex(extraCache.pbreath[0], extraCache.pbreath[1], extraCache.pbreath[2]));
+      if (extraCache.throttle) lines.push('油门爆闪：' + (extraCache.throttle.enabled ? '启用' : '关闭') +
+        ' · 阈值 ' + extraCache.throttle.thresholdPercent + '% · 来源 ' + E.ThrottleLighting.SOURCE_NAMES[extraCache.throttle.source] +
+        ' · 端点 ' + extraCache.throttle.releasedRaw + '/' + extraCache.throttle.fullThrottleRaw);
+      if (extraCache.inputs) lines.push('油门原始值 A/B/C=' + extraCache.inputs.mcuHandle + '/' +
+        extraCache.inputs.localHandleAd + '/' + extraCache.inputs.vcuCanHandleAd + '（有效掩码 ' + extraCache.inputs.validMask + '）');
+      extraInfo(lines.join('\n'));
+    }
+    function syncLightForm() {
+      var L = E.Lighting, st = extraCache.lighting;
+      if (!st) return;
+      var zone = parseInt($('nbLightZone').value, 10) || 0;
+      var s = zone === 0 ? st.parking : st.running;
+      $('nbLightMode').value = String(L.unpackMode(s.mode));
+      $('nbLightHz').value = String(L.unpackStrobeHz(s.mode));
+      $('nbLightColor').value = rgbHex(s.red, s.green, s.blue);
+      $('nbLightColor2').value = rgbHex(s.secondRed, s.secondGreen, s.secondBlue);
+    }
+    var zoneSel = $('nbLightZone');
+    if (zoneSel) zoneSel.addEventListener('change', syncLightForm);
+
+    $('nbBtnExtraReadAll').addEventListener('click', async function () {
+      if (!needAuth()) return;
+      nbVisibleStatus('读取灯效 / 显示修复 / 功率…');
+      try {
+        var lf = await session.sendExtra(0xF1, E.Lighting.readRequest());
+        extraCache.lighting = E.Lighting.readSettings(lf);
+        try {
+          var df = await session.sendExtra(0xF7, E.DisplayCap.readRequest());
+          extraCache.dispCap = E.DisplayCap.readEnabled(df);
+        } catch (e) { extraCache.dispCap = null; nbLog('读取显示修复失败（可能未配套固件）：' + e.message, 'warn'); }
+        try {
+          var pf = await session.sendExtra(0xF5, E.PowerPeak.readRequest());
+          extraCache.peak = E.PowerPeak.parseReply(pf);
+        } catch (e) { extraCache.peak = null; nbLog('读取功率爆闪失败：' + e.message, 'warn'); }
+        try {
+          var bf = await session.sendExtra(0xF0, E.PBreath.readRequest());
+          extraCache.pbreath = E.PBreath.readColor(bf);
+        } catch (e) {}
+        syncLightForm(); renderExtraInfo();
+        nbVisibleStatus('灯效与功率状态已读取');
+        nbNotifySafe('info', '灯效状态已读取', '已读取当前灯效 / 显示修复 / 功率参数', { serial: nbNotifySerial(), key: 'extra-read' });
+      } catch (e) { nbVisibleStatus('读取失败：' + e.message); nbLog('灯效读取失败：' + e.message, 'error'); }
+    });
+
+    $('nbBtnLightApply').addEventListener('click', function () {
+      if (!needAuth()) return;
+      var zone = parseInt($('nbLightZone').value, 10) || 0;
+      var mode = parseInt($('nbLightMode').value, 10);
+      var hz = parseInt($('nbLightHz').value, 10);
+      if (isNaN(mode) || mode < 0 || mode > 4) { nbVisibleStatus('灯效模式无效'); return; }
+      if (isNaN(hz) || hz < 1 || hz > 10) { nbVisibleStatus('爆闪频率须为 1–10 Hz'); return; }
+      var c1, c2;
+      try { c1 = hexColor($('nbLightColor').value); c2 = hexColor($('nbLightColor2').value); }
+      catch (e) { nbVisibleStatus(e.message); return; }
+      var L = E.Lighting;
+      var settings = extraCache.lighting || L.defaults();
+      var st = { zone: zone, mode: mode, strobeHz: hz, red: c1[0], green: c1[1], blue: c1[2],
+        secondRed: c2[0], secondGreen: c2[1], secondBlue: c2[2] };
+      if (zone === 0) settings.parking = st; else settings.running = st;
+      var plain = L.setRequest(settings);
+      confirmDialog('确认写入灯效', '即将写入' + (zone === 0 ? 'P 档灯' : '行车灯') +
+        '：' + L.MODE_NAMES[mode] + ' ' + hz + 'Hz ' + $('nbLightColor').value + '。请确认车辆静止。', function () {
+        session.sendExtra(0xF1, plain).then(function (f) {
+          extraCache.lighting = L.readSettings(f);
+          renderExtraInfo(); nbVisibleStatus('灯效已写入并回读验证');
+          nbNotifySafe('info', '灯效已更新', (zone === 0 ? 'P 档灯' : '行车灯') + ' → ' + L.MODE_NAMES[mode], { serial: nbNotifySerial(), key: 'light-apply' });
+        }).catch(function (e) { nbVisibleStatus('灯效写入失败：' + e.message); nbLog(e.message, 'error'); });
+      });
+    });
+    $('nbBtnLightReset').addEventListener('click', function () {
+      if (!needAuth()) return;
+      confirmDialog('确认恢复默认灯效', '将 P 档灯与行车灯恢复为固件默认设置。', function () {
+        session.sendExtra(0xF1, E.Lighting.resetRequest()).then(function () {
+          extraCache.lighting = null;
+          nbVisibleStatus('已恢复默认灯效'); nbLog('灯效已恢复默认（0xF1 reset）', 'ota');
+        }).catch(function (e) { nbVisibleStatus('恢复失败：' + e.message); });
+      });
+    });
+
+    $('nbBtnDispCapRead').addEventListener('click', async function () {
+      if (!needAuth()) return;
+      try {
+        var f = await session.sendExtra(0xF7, E.DisplayCap.readRequest());
+        extraCache.dispCap = E.DisplayCap.readEnabled(f);
+        renderExtraInfo(); nbVisibleStatus('显示修复状态：' + (extraCache.dispCap ? '已开启' : '关闭'));
+      } catch (e) { nbVisibleStatus('读取失败：' + e.message); }
+    });
+    $('nbBtnDispCapToggle').addEventListener('click', function () {
+      if (!needAuth()) return;
+      var to = !extraCache.dispCap;
+      confirmDialog('确认切换仪表 25 显示修复', '将' + (to ? '开启' : '关闭') +
+        '「修复仪表 25 显示」（RAM 生效，开机后重置，以车辆回执为准）。', function () {
+        session.sendExtra(0xF7, E.DisplayCap.setRequest(to)).then(function (f) {
+          var actual = E.DisplayCap.readEnabled(f);
+          extraCache.dispCap = actual; renderExtraInfo();
+          nbVisibleStatus('显示修复已' + (actual ? '开启' : '关闭') + '（回读确认）');
+          nbNotifySafe('info', '仪表 25 显示修复', '已' + (actual ? '开启' : '关闭') + '（开机后重置）', { serial: nbNotifySerial(), key: 'dispcap' });
+        }).catch(function (e) { nbVisibleStatus('切换失败：' + e.message); });
+      });
+    });
+
+    $('nbBtnPeakSet').addEventListener('click', function () {
+      if (!needAuth()) return;
+      var th = parseInt($('nbPeakThreshold').value, 10);
+      if (isNaN(th) || th < 0 || th > 100) { nbVisibleStatus('阈值须为 0–100'); return; }
+      var s = extraCache.peak ? Object.assign({}, extraCache.peak.settings, { enabled: true, thresholdPercent: th }) :
+        Object.assign(E.PowerPeak.defaults(), { enabled: true, thresholdPercent: th });
+      confirmDialog('确认启用功率爆闪', '阈值 ' + th + '%，行车灯按当前灯效规则爆闪。请确认车辆静止。', function () {
+        session.sendExtra(0xF5, E.PowerPeak.setRequest(s)).then(function (f) {
+          extraCache.peak = E.PowerPeak.parseReply(f); renderExtraInfo();
+          nbVisibleStatus('功率爆闪已启用');
+        }).catch(function (e) { nbVisibleStatus('写入失败：' + e.message); });
+      });
+    });
+    $('nbBtnPeakClear').addEventListener('click', function () {
+      if (!needAuth()) return;
+      session.sendExtra(0xF5, E.PowerPeak.clearPeakRequest()).then(function (f) {
+        extraCache.peak = E.PowerPeak.parseReply(f); renderExtraInfo();
+        nbVisibleStatus('已清除功率峰值');
+      }).catch(function (e) { nbVisibleStatus('清除失败：' + e.message); });
+    });
+    $('nbBtnPowerDiag').addEventListener('click', function () {
+      if (!needAuth()) return;
+      session.sendExtra(0xF4, E.PowerDiagnostic.readRequest()).then(function (f) {
+        extraCache.diag = E.PowerDiagnostic.parseReply(f); renderExtraInfo();
+        nbVisibleStatus('功率诊断采样完成（只读）');
+      }).catch(function (e) { nbVisibleStatus('诊断失败：' + e.message); });
+    });
+
+    $('nbBtnBreathSet').addEventListener('click', function () {
+      if (!needAuth()) return;
+      var c;
+      try { c = hexColor($('nbBreathColor').value); } catch (e) { nbVisibleStatus(e.message); return; }
+      session.sendExtra(0xF0, E.PBreath.setRequest(c[0], c[1], c[2])).then(function (f) {
+        extraCache.pbreath = E.PBreath.readColor(f); renderExtraInfo();
+        nbVisibleStatus('P 档呼吸灯色已设置');
+      }).catch(function (e) { nbVisibleStatus('设置失败：' + e.message); });
+    });
+    $('nbBtnThrottleRead').addEventListener('click', async function () {
+      if (!needAuth()) return;
+      try {
+        var sf = await session.sendExtra(0xF2, E.ThrottleLighting.readSettingsRequest());
+        extraCache.throttle = E.ThrottleLighting.readSettings(sf);
+      } catch (e) { nbLog('F2 油门设置读取失败：' + e.message, 'warn'); }
+      try {
+        var inf = await session.sendExtra(0xF3, E.ThrottleLighting.readInputsRequest());
+        extraCache.inputs = E.ThrottleLighting.readInputs(inf);
+      } catch (e) { nbLog('F3 油门原始值读取失败：' + e.message, 'warn'); }
+      renderExtraInfo(); nbVisibleStatus('油门校准与原始值已读取');
+    });
+    renderExtraInfo();
+  }
+
+  // ---------------- web-b151：救砖引导（SN 定位原厂固件 + 手动密钥）----------------
+  var rescueTarget = null;
+  function bindRescueEvents() {
+    var infoEl = $('nbRescueInfo');
+    function setInfo(t) { if (infoEl) infoEl.textContent = t; }
+    function locate() {
+      var sn = ($('nbRescueSn').value || '').trim().toUpperCase();
+      if (!/^[A-Z0-9]{14,15}$/.test(sn)) { setInfo('SN 格式无效：应为 14–15 位字母数字（仪表背面标签）'); rescueTarget = null; refreshButtons(); return; }
+      var m = NP.modelFind(sn);
+      var focus = NP.focusModelFor(sn);
+      var prof = NP.autoProfileFor(sn);
+      var assets = prof ? NP.profileAssets(prof) : null;
+      var stock = assets && assets.stock;
+      rescueTarget = stock ? { sn: sn, profile: prof, stock: stock, board: 'DIS' } : null;
+      var btn = $('nbBtnRescueStock');
+      if (btn) btn.disabled = !rescueTarget || otaRunning || !(session && session.authenticated);
+      var lines = ['SN：' + sn];
+      if (focus) lines.push('重点车型：★ ' + focus);
+      if (m) lines.push('车型目录：' + m.display + ' (' + m.code + ')');
+      if (prof) lines.push('自动固件方案：' + prof);
+      else lines.push('自动固件方案：无（SN 与多车型重码，请在上方「固件方案」手动选择后重试）');
+      if (stock) {
+        var meta = NP.FIRMWARE_CATALOG[stock];
+        lines.push('原厂恢复固件（DIS 0x01）：' + stock);
+        if (meta) lines.push('SHA-256：' + meta.sha256.slice(0, 24) + '… · ' + (meta.size / 1024).toFixed(0) + ' KB');
+        lines.push('认证完成后点「刷入原厂恢复固件」即可写入（两步确认）。');
+      } else {
+        lines.push('未自动匹配到原厂固件：请手动选择车型方案或走自定义固件文件写入。');
+      }
+      setInfo(lines.join('\n'));
+      nbStatus('救砖 SN 已解析：' + (rescueTarget ? stock : '未自动匹配'));
+    }
+    $('nbBtnRescueLocate').addEventListener('click', locate);
+    $('nbRescueSn').addEventListener('keydown', function (e) { if (e.key === 'Enter') locate(); });
+    $('nbBtnRescueStock').addEventListener('click', function () {
+      if (!rescueTarget) return;
+      if (!requireAuth()) return;
+      doubleConfirm(rescueTarget.stock, NP.FIRMWARE_CATALOG[rescueTarget.stock], 'DIS');
+    });
+  }
+
   function bindEvents() {
     vaultMigrate(); renderKeyVault();
     renderModelTable(); renderFirmwareCatalog(); renderProfileOptions(); refreshButtons(); refreshCustomInfo();
+    bindExtraEvents(); bindRescueEvents();
     ['nbBtnConnOpen'].forEach(function (id) {
       var el = $(id); if (el) el.addEventListener('click', openConnModal);
     });
@@ -1571,8 +1865,8 @@
         if (hit) keyHex = hit.key;
         else keyHex = localStorage.getItem('nbdebug.pairkey') || '';
       }
-      var key = NP.fromHex(keyHex);
-      if (!key || key.length !== 16) { nbStatus('请输入 16 字节（32 hex）配对密钥'); return; }
+      var key = parseKeyInput(keyHex);
+      if (!key || key.length !== 16) { nbStatus('请输入 16 字节配对密钥（32 位 hex 或 16B base64）'); return; }
       nbStatus('正在使用本机保存的密钥认证…');
       try { await session.login(key); nbLog('本机密钥：' + NP.hex(key), 'status');
         vaultUpsert(session.identity.serial, session.name || '', NP.hex(key));
@@ -1581,7 +1875,7 @@
     });
     $('nbBtnSaveKey').addEventListener('click', function () {
       var v = ($('nbKeyHex') && $('nbKeyHex').value || '').trim().replace(/\s/g, '');
-      if (!NP.fromHex(v) || NP.fromHex(v).length !== 16) { nbStatus('密钥格式错误，应为 32 位 hex'); return; }
+      if (!parseKeyInput(v)) { nbStatus('密钥格式错误，应为 32 位 hex 或 16B base64'); return; }
       localStorage.setItem('nbdebug.pairkey', v.toUpperCase());
       // b130：入库密钥库，当前已连接车机自动绑定 SN/GATT 名
       vaultUpsert(session && session.identity ? session.identity.serial : '', session ? (session.name || '') : '', v);

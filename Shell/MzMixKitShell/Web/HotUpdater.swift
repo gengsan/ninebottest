@@ -18,12 +18,21 @@ final class HotUpdater {
     /// 线上网页版入口（带 sharecode；首次访问下发 __wb_rsc cookie，子资源凭 cookie 自动鉴权）。
     static let remoteBase = "https://wbapp-k1gn38ysjq7qzqdpcsxy1b.app.workbuddy.host"
     static let shareCode = "BOOXESOP6L"
+    /// 客户端准入凭证（v1.1.5）：与 server.js 的 SHELL_TOKEN 完全一致。
+    /// 主文档加载与热更新请求都带 X-MzShell-Token，服务端严格模式下只放行 Shell 客户端。
+    static let clientToken = "2a9f68d307ce2bb37e906c1d5d6a78b0"
+    /// 追加到 WKWebView UA 的应用标识（服务端兜底校验 UA 含 MzMixKitShell/）。
+    static let clientUA = "MzMixKitShell/1.1.5"
+    /// 给发往线上源的请求附加客户端凭证头。
+    static func applyClientAuth(_ req: inout URLRequest) {
+        req.setValue(clientToken, forHTTPHeaderField: "X-MzShell-Token")
+    }
     /// 同步轮询间隔（秒）。静态托管无推送能力，30s + 前后台切换已足够接近实时。
     static let pollInterval: TimeInterval = 30
     /// 纳入缓存同步的静态资源（固件体积大，随 IPA 基线更新，不纳入常规同步）。
     /// web-b141：webble-polyfill.js 也纳入同步——此前离线缓存保留壳子内置旧 polyfill（扫 0 台直接抛错、无诊断），
     /// 而扫描/选择器现已由 nbdebug.js 承载，polyfill 只需保持与线上一致。
-    static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbnotify.js", "nbdebug.js",
+    static let syncFiles = ["index.html", "style.css", "nbprotocol.js", "nbextras.js", "nbnotify.js", "nbdebug.js",
                             "ndash-themes.js", "app.js", "install-latest.js",
                             "webble-polyfill.js", "vendor/crypto-js.min.js"]
 
@@ -210,6 +219,7 @@ final class HotUpdater {
         isSyncing = true
         var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
         req.httpMethod = "GET"
+        Self.applyClientAuth(&req)
         URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
             guard let self else { completion?(false); return }
             guard err == nil, let data, data.count > 100 else {
@@ -244,6 +254,7 @@ final class HotUpdater {
             group.enter()
             var req = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
             req.httpMethod = "GET"
+            Self.applyClientAuth(&req)
             URLSession.shared.dataTask(with: req) { data, _, err in
                 defer { group.leave() }
                 guard err == nil, let data, !data.isEmpty else {

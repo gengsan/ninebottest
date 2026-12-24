@@ -76,9 +76,9 @@ for (const f of requiredJs) check('webroot 含 ' + f, fs.existsSync(path.join(we
 check('webroot 含 style.css', fs.existsSync(path.join(webroot, 'style.css')));
 check('webroot 含 vendor/crypto-js.min.js', fs.existsSync(path.join(webroot, 'vendor/crypto-js.min.js')));
 const fwCount = fs.readdirSync(path.join(webroot, 'fw')).filter(f => f.endsWith('.bin')).length;
-check('17 款固件内嵌', fwCount === 17, '实际 ' + fwCount);
+check('48 款固件内嵌', fwCount === 48, '实际 ' + fwCount);
 check('index.html 引入 polyfill', /webble-polyfill\.js/.test(html));
-check('polyfill 为线上版脚本标签（b150）', /<script src="webble-polyfill\.js\?v=web-b150">/.test(html));
+check('polyfill 为线上版脚本标签（b151）', /<script src="webble-polyfill\.js\?v=web-b151">/.test(html));
 check('polyfill 在 nbdebug 之前', html.indexOf('<script src="webble-polyfill') < html.indexOf('<script src="nbdebug.js'));
 check('破解版固件 v19.4 在内', fs.existsSync(path.join(webroot, 'fw/TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin')));
 check('DIS R4 固件在内', fs.existsSync(path.join(webroot, 'fw/DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin')));
@@ -143,7 +143,7 @@ check('scanDiag 诊断接口', /scanDiag: function/.test(poly) && /bridgeInjecte
 check('扫描按钮可见反馈', /function nbVisibleStatus/.test(nbdebugRead()));
 check('扫描诊断按钮绑定', /\$\('nbBtnScanDiag'\)/.test(nbdebugRead()));
 check('诊断按钮在 HTML', /id="nbBtnScanDiag"/.test(html));
-check('webroot 基线为线上 b150 版', /web-b150/.test(html) && /\?v=web-b150/.test(html));
+check('webroot 基线为线上 b151 版', /web-b151/.test(html) && /\?v=web-b151/.test(html));
 // 热更新基线
 check('bundle 基线版本常量', /bundleWebVersion = "1\.1\.0"/.test(hotupd));
 check('独立 bundle 标记文件', /bundleMarkFile/.test(hotupd) && /appliedBundleVersion/.test(hotupd));
@@ -178,7 +178,7 @@ check('didFinish 收起遮罩', /onReady\(\)/.test(webview) && /pageReady = true
 check('遮罩 15 秒兜底', /deadline: \.now\(\) \+ 15/.test(app));
 check('启动画面底色 #0B0F19', /UILaunchScreen/.test(plist) && /<key>UIColorName<\/key>\s*<string>LaunchBackground<\/string>/.test(plist) && /LaunchBackground\.colorset/.test(apiPush));
 check('assets 根 Contents + 颜色集入推送清单', /Assets\.xcassets\/Contents\.json/.test(apiPush));
-check('版本 1.1.4 / build 8', /<string>1\.1\.4<\/string>/.test(plist) && /"version": "1\.1\.4"/.test(read('shell-apps.json')) && /"build": 8/.test(read('shell-apps.json')));
+check('版本 1.1.5 / build 9', /<string>1\.1\.5<\/string>/.test(plist) && /"version": "1\.1\.5"/.test(read('shell-apps.json')) && /"build": 9/.test(read('shell-apps.json')));
 
 console.log('--- 10. v1.1.3 连接诊断 + 名称材料修复（用密钥连接无反应）---');
 check('transport 有 NUS 时禁用定制档', /let hasNUS = services\.contains/.test(transport) && /else if !hasNUS && service\.uuid == NinebotNUSConstants\.ninebotServiceUUID/.test(transport));
@@ -202,9 +202,32 @@ check('App 启动安装 delegate', /NBNotification\.shared\.install\(\)/.test(ap
 check('NBBridge 处理 sysNotify', /case "sysNotify":/.test(bridge) && /NBNotification\.shared\.post/.test(bridge));
 check('sysNotify 不占用 BLE notify', /case "notify":/.test(bridge) && /case "sysNotify":/.test(bridge));
 check('HotUpdater.syncFiles 含 nbnotify.js', /"nbnotify\.js"/.test(hotupd));
+check('HotUpdater.syncFiles 含 nbextras.js', /"nbextras\.js"/.test(hotupd));
 check('契约文档记录 sysNotify', /\| `sysNotify`/.test(contract));
 check('CI 校验 sysNotify 与系统通知', /grep -q "sysNotify"/.test(read('.github/workflows/build-shell.yml')) && /UNUserNotificationCenterDelegate/.test(read('.github/workflows/build-shell.yml')));
-check('网页基线含 nbnotify.js', /nbnotify\.js\?v=web-b150/.test(html) && fs.existsSync('MzMixKitShell/webroot/nbnotify.js'));
+check('网页基线含 nbnotify.js', /nbnotify\.js\?v=web-b151/.test(html) && fs.existsSync('MzMixKitShell/webroot/nbnotify.js'));
+
+console.log('--- 12. v1.1.5 客户端准入闸（链接仅允许 Shell 打开）---');
+check('Shell 定义 clientToken/clientUA', /clientToken = "[0-9a-f]{32}"/.test(hotupd) && /clientUA = "MzMixKitShell\/1\.1\.5"/.test(hotupd));
+check('Shell 统一附加 X-MzShell-Token', /func applyClientAuth/.test(hotupd) && /setValue\(clientToken, forHTTPHeaderField: "X-MzShell-Token"\)/.test(hotupd));
+check('主文档请求带凭证头', /HotUpdater\.applyClientAuth\(&req\)/.test(webview) && /webView\.load\(req\)/.test(webview));
+const authCalls = (hotupd.match(/Self\.applyClientAuth\(&req\)/g) || []).length;
+check('热更新 index + 逐文件下载都带凭证头', authCalls >= 2, '实际 ' + authCalls);
+check('WKWebView UA 追加客户端标识', /applicationNameForUserAgent = HotUpdater\.clientUA/.test(webview));
+check('CI 断言凭证头与 UA 标识', /X-MzShell-Token.*HotUpdater\.swift/.test(read('.github/workflows/build-shell.yml')) && /applicationNameForUserAgent/.test(read('.github/workflows/build-shell.yml')));
+check('网页基线含 nbextras.js', fs.existsSync('MzMixKitShell/webroot/nbextras.js'));
+const gatePath = path.join(W, '../MzMixKitWeb/server.js');
+if (fs.existsSync(gatePath)) {
+  const srv = fs.readFileSync(gatePath, 'utf8');
+  const srvToken = (srv.match(/SHELL_TOKEN = '([0-9a-f]{32})'/) || [])[1];
+  const swiftToken = (hotupd.match(/clientToken = "([0-9a-f]{32})"/) || [])[1];
+  check('服务端/Shell 密钥一致', !!srvToken && srvToken === swiftToken);
+  check('服务端校验 token/cookie/UA/key', /x-mzshell-token/.test(srv) && /mzk_client/.test(srv) && /SHELL_UA_TAG = 'MzMixKitShell\/'/.test(srv) && /cookies\[CLIENT_COOKIE\]/.test(srv) && /searchParams\.get\('key'\) === ACCESS_KEY/.test(srv));
+  check('服务端拦截页 + 严格模式开关', /gateBlockedPage/.test(srv) && /仅限 MzMixKit 客户端内使用/.test(srv) && /GATE_ENFORCE/.test(srv) && /MZK_GATE/.test(srv));
+  check('服务端 token 通过后下发 HttpOnly cookie', /Set-Cookie/.test(srv) && /HttpOnly/.test(srv) && /CLIENT_COOKIE_VALUE/.test(srv));
+} else {
+  console.log('SKIP 服务端联动检查（本目录无 ../MzMixKitWeb/server.js）');
+}
 
 console.log('\n=== ' + pass + '/' + (pass + fail) + ' PASS ===');
 process.exit(fail ? 1 : 0);

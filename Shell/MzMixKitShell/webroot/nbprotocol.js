@@ -301,8 +301,15 @@
     var code = normalizeSN(serial).substring(0, 4);
     if (code === '0WDA') return '未测试固件';
     if (code === '4LDA' || code === '4LDB') return 'MZ3 30';
-    if (code === '2PDE') return 'MZ MIX 25';
+    if (code === '36DC') return 'FZ330';
+    if (code === '36DB') return 'Fz3 110';
+    if (code === '2PDE' || code === '2PDD') return 'MZ MIX 25';
     if (code === '1RDA' || code === '1RDF') return 'Mmax2 110P';
+    if (code === '2VDA') return 'MMax110 MK2';
+    if (code === '0KDK') return 'F2z 110 Max';
+    if (code === '0MDA') return 'Cz90';
+    if (code === 'N9DP' || /^N9D[A-Z0-9]{10}$/.test(normalizeSN(serial))) return 'F90 / F90M / Fz110 / 老款 FZMix';
+    // 2PDA 与 MzMAX 2025 / MMAX2 110P 重码，按上游 selectFirmwareForVehicle 约定不自动选方案以免误刷。
     return null;
   }
 
@@ -321,27 +328,56 @@
   }
 
   // ---------------- 固件目录（文件名/SHA256/大小/方案） ----------------
-  var FIRMWARE_PROFILES = ['MZMIX2024','未测试固件','MZ3 30','Mmax2 110P','MZ MIX 25'];
+  var FIRMWARE_PROFILES = ["MZMIX2024","MZMAX2025","MZ3 30","FZ330","Fz3 110","Mmax2 110P","MMax110 MK2","MZ MIX 25","F2z 110","F2z 110 Max","Cz90","NZMIX","F90 / F90M / Fz110 / 老款 FZMix","VZ MIX","MZ1 30","未测试固件"];
   var FIRMWARE_CATALOG = {
-    'DIS_WMDLB25FKA0960_v601_blueEncrypt.bin': { sha256:'7b1fe3e991e46bd17ae0f5bfd817efcaa00b94a4c895b58752c1e3742321e6f5', size:385024, label:'DIS 原厂 v601', board:'DIS' },
-    'DIS_WMDLB25FKA0960_v601_speed.bin': { sha256:'896707acff852ba2c8902ad6c9b424690130e72b3b2f5094ea0f0b3939b99973', size:385024, label:'DIS 速度解锁固件', board:'DIS' },
-    'DIS_WMDLB25FKA0960_v601_time_voltage_v1_blueEncrypt.bin': { sha256:'406b2d3bc67ca73159d2308975d3db827d80671427859fbf133c3147034d803a', size:385024, label:'DIS 原厂 + 时间电压 V1 (0xB1)', board:'DIS' },
-    'DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin': { sha256:'9374be930b5c176270a3c2e0001a9fbfe8b1ac5095c890a1db170822beaf23e5', size:385024, label:'DIS 原厂 + 时间电压 V2 (0x33)', board:'DIS' },
-    'DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v1_blueEncrypt.bin': { sha256:'aa3f4c55aab061a9b5f76fc685369572c4e5a19d352325501c93997c66763260', size:385024, label:'DIS 显示解锁 + 时间电压 V1 (0xB1)', board:'DIS' },
-    'DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v2_index33_blueEncrypt.bin': { sha256:'eefcb3c7a4a13f295e041a79b0ff09ac0cc434e37a0f8db7102446c5ae1c74dc', size:385024, label:'DIS 显示解锁 + 时间电压 V2 (0x33)', board:'DIS' },
-    'DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin': { sha256:'17aa57aea3f6c1460d5287d249ea969ec3fc9bc8e2cbdb861e5659959077669a', size:392968, label:'DIS 灯效 v14 + 设置（旧版 · 不支持车辆设置菜单）', board:'DIS' },
-    // b134：NinebotDebug v2.9.1 配套换代固件——v19.4 面板必须配 v14 R4 灯效才能与车辆设置菜单通讯
-    'DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin': { sha256:'77c36de59ecd2dcea6e660bf70fddbd4611982922536879fa5ba96feeff4fd5c', size:392968, label:'DIS 灯效 v14 R4 + 设置（配套 v19.4 面板 · 支持车辆设置菜单）', board:'DIS' },
-    'MZ3_30_original.bin': { sha256:'05ce8df3d7e987291254e627da1e5dcac31f27fdbb03bb125ce5d23c099cd1ac', size:418104, label:'MZ3 30 v2.37.8412 原厂', board:'DIS' },
-    'MZ3_30_speed.bin': { sha256:'120cae28f60ea52fcf0f595800867916f84127822aebfc741eb09438649a6d24', size:418104, label:'MZ3 30 v2.37.8412 解速（第三方）', board:'DIS' },
-    'MMAX2_110P_stock.bin': { sha256:'412b037f2ddc043316cfb90625535be7cca685c630ff4b65d0d29f38c536d28c', size:431312, label:'Mmax2 110P v6.4.1 原厂', board:'DIS' },
-    'MMAX2_110P_speed.bin': { sha256:'0e463517e5e06d547525681e459807b21bc81496dd5c38d7d322e5e330a82641', size:431312, label:'Mmax2 110P v6.4.1 解速（第三方）', board:'DIS' },
-    'MZMIX25_stock.bin': { sha256:'10c06f9fb2fafeeefa9d6b5b5f2a23a571afa5b0392d961de9343c7299b835fe', size:412736, label:'MZ MIX 25 v3.1.5 原厂', board:'DIS' },
-    'MZMIX25_speed.bin': { sha256:'c0023c8fbddc0ad9cc258203511becc8228633adf437f8a322c0b1369bc519bc', size:412736, label:'MZ MIX 25 v3.1.5 解速（第三方）', board:'DIS' },
-    'TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin': { sha256:'6610f143cc2c11b0ede7815db923e775f0751aea42653995b7eb063c02583bfa', size:1791280, label:'TFT 彩屏 v341 原厂', board:'TFT' },
-    'TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin': { sha256:'5d0d1864988425474c3e712601915f7e7b07e0c43cdfce8267c58a31862a8310', size:1796400, label:'TFT 电压/电流/功率面板 v17（旧版 · 未实车验证）', board:'TFT' },
-    // b134：v19.4 实用菜单面板，官方要求与 DIS v14 R4 配套刷写；实车通讯仍未验证
-    'TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin': { sha256:'3fe2124b494fe8e9a001c9b6fc512995f04c1e97057f73c4704e0db46cd1bed0', size:1812784, label:'TFT 实用菜单 v19.4（配套 v14 R4 灯效 · 实车通讯未验证）', board:'TFT' }
+    'CZ90_DIS_v1323_speed.bin': { sha256:'657e0498c52c3b9372eb41b84afc8543b04ec82545c63aaaa23d6df0c9bae927', size:438024, label:'Cz90 · DIS 显示解锁 v1323（第三方）', board:'DIS', profile:'Cz90' },
+    'CZ90_DIS_v1323_stock.bin': { sha256:'9d214c1871fc2f4217e8e72eb7333d0ec6d1dfb6f70e89661e22c0fe2106c88d', size:438024, label:'Cz90 · DIS 原厂 v1323', board:'DIS', profile:'Cz90' },
+    'DIS_WMDLB25FKA0960_v601_blueEncrypt.bin': { sha256:'7b1fe3e991e46bd17ae0f5bfd817efcaa00b94a4c895b58752c1e3742321e6f5', size:385024, label:'DIS 原厂 v601', board:'DIS', profile:'MZMIX2024' },
+    'DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v1_blueEncrypt.bin': { sha256:'aa3f4c55aab061a9b5f76fc685369572c4e5a19d352325501c93997c66763260', size:385024, label:'DIS 显示解锁 + 时间电压 V1 (0xB1)', board:'DIS', profile:'MZMIX2024' },
+    'DIS_WMDLB25FKA0960_v601_display_full_v4_time_voltage_v2_index33_blueEncrypt.bin': { sha256:'eefcb3c7a4a13f295e041a79b0ff09ac0cc434e37a0f8db7102446c5ae1c74dc', size:385024, label:'DIS 显示解锁 + 时间电压 V2 (0x33)', board:'DIS', profile:'未测试固件' },
+    'DIS_WMDLB25FKA0960_v601_speed.bin': { sha256:'896707acff852ba2c8902ad6c9b424690130e72b3b2f5094ea0f0b3939b99973', size:385024, label:'DIS 速度解锁固件', board:'DIS', profile:'MZMIX2024' },
+    'DIS_WMDLB25FKA0960_v601_time_voltage_v1_blueEncrypt.bin': { sha256:'406b2d3bc67ca73159d2308975d3db827d80671427859fbf133c3147034d803a', size:385024, label:'DIS 原厂 + 时间电压 V1 (0xB1)', board:'DIS', profile:'MZMIX2024' },
+    'DIS_WMDLB25FKA0960_v601_time_voltage_v2_index33_blueEncrypt.bin': { sha256:'9374be930b5c176270a3c2e0001a9fbfe8b1ac5095c890a1db170822beaf23e5', size:385024, label:'DIS 原厂 + 时间电压 V2 (0x33)', board:'DIS', profile:'未测试固件' },
+    'DIS_v601_v4_Lighting_BLE_v10_Rainbow_Strobe_blueEncrypt.bin': { sha256:'8518e04999eacaa852b7494fbae94b948fd790732d08d906cc55e93daf0dbeca', size:392968, label:'DIS 灯效 v10（彩虹爆闪）', board:'DIS', profile:'MZMIX2024' },
+    'DIS_v601_v4_Lighting_BLE_v14_Settings_TFT_R4_blueEncrypt.bin': { sha256:'77c36de59ecd2dcea6e660bf70fddbd4611982922536879fa5ba96feeff4fd5c', size:392968, label:'DIS 灯效 v14 R4 + 设置（配套 v19.4 面板 · 支持车辆设置菜单）', board:'DIS', profile:'MZMIX2024' },
+    'DIS_v601_v4_Lighting_BLE_v14_Settings_blueEncrypt.bin': { sha256:'17aa57aea3f6c1460d5287d249ea969ec3fc9bc8e2cbdb861e5659959077669a', size:392968, label:'DIS 灯效 v14 + 设置（旧版 · 不支持车辆设置菜单）', board:'DIS', profile:'MZMIX2024' },
+    'DIS_v601_v4_Lighting_BLE_v7_blueEncrypt.bin': { sha256:'86c6906a5bc358d158902eb5a68ec6f907bdede15a8ec4c1679dd892b9a1691f', size:392968, label:'DIS 灯效 v7（基础灯效）', board:'DIS', profile:'MZMIX2024' },
+    'DIS_v601_v4_Lighting_BLE_v8_Alternating_blueEncrypt.bin': { sha256:'ccf928b2641a2a0330bafdad909f0f5f8396ee6350fe00b8e1d8574ecbc5c5d7', size:392968, label:'DIS 灯效 v8（双色交替）', board:'DIS', profile:'MZMIX2024' },
+    'DIS_v601_v4_Lighting_BLE_v9_Rainbow_blueEncrypt.bin': { sha256:'d568492960b319e03029b80f1828e8133211421801ec52fa6665608f190d8796', size:392968, label:'DIS 灯效 v9（彩虹）', board:'DIS', profile:'MZMIX2024' },
+    'F2Z_110MAX_DIS_2401_lighting_base.bin': { sha256:'eee3fe2abb4b8f6d9bfd48ee614c2651f0749c97040eb074fe95f327917fedaa', size:430156, label:'F2z 110 Max · DIS 2401 灯效生成底包（春知寒）', board:'DIS', profile:'F2z 110 Max' },
+    'F2Z_110MAX_DIS_2401_speed.bin': { sha256:'30f8b20f906e0fbe3b8988970099cb7aa4873ebe4c53358f57671ee8e0fb37e0', size:423320, label:'F2z 110 Max · DIS 2401 显示解锁', board:'DIS', profile:'F2z 110 Max' },
+    'F2Z_110MAX_DIS_2401_stock.bin': { sha256:'d75f06bab03a5d5c774066b00f5dfb3878c66dee5dfe8e1d795459dbad4740f2', size:423320, label:'F2z 110 Max · DIS 2401 原厂', board:'DIS', profile:'F2z 110 Max' },
+    'F2Z_110MAX_TFT_v342.bin': { sha256:'65973f1858607d63f0a0f2e98580fcb1f835e1afc5280c5bcfcae788775acfc1', size:1791552, label:'F2z 110 Max · TFT 彩屏 v342', board:'TFT', profile:'F2z 110 Max' },
+    'F2Z_DIS_v865_25.bin': { sha256:'8ada27246f41818f41cc9333c0eff4798119b578fa7abb0e6c61165f21861672', size:412840, label:'F2z 110 · DIS v865 显示解锁 25（实车验证）', board:'DIS', profile:'F2z 110' },
+    'F2Z_DIS_v865_rescue.bin': { sha256:'3737f0a709b95820035c4f44ec458784eaab8545e5068dded0aa653a5baf72c9', size:412840, label:'F2z 110 · DIS v865 跨刷救砖（RAW MZMIXVC1）', board:'DIS', profile:'F2z 110' },
+    'F2Z_DIS_v865_stock.bin': { sha256:'67550fb0783ce6d202b0437d656d4a0c5049b34d567785166303061c66bea9d4', size:412840, label:'F2z 110 · DIS v865 原厂', board:'DIS', profile:'F2z 110' },
+    'F90M_DIS_v2_5_11_speed.bin': { sha256:'a55c25797249abb41282b1095c1d096d46562d8d8e8e663c3e4d99c56ea9a12c', size:103688, label:'F90M · DIS v2.5.11 显示解锁', board:'DIS', profile:'F90 / F90M / Fz110 / 老款 FZMix' },
+    'F90M_DIS_v2_5_11_stock.bin': { sha256:'f81b55eac73154d1d172dd04fd499adad5d2af99d95bb5639476117db5721e17', size:103688, label:'F90M · DIS v2.5.11 原厂', board:'DIS', profile:'F90 / F90M / Fz110 / 老款 FZMix' },
+    'FZ330_DIS_61358_speed_v4.bin': { sha256:'911364703f9833233b3b25f21ce02428cae53942d85f029fe1f1bcb85bf0f7f0', size:404728, label:'FZ330 · DIS 61358 显示解锁 v4', board:'DIS', profile:'FZ330' },
+    'FZ330_DIS_61358_stock.bin': { sha256:'87b9c481a582a1d8f7ee98728470778fda569b98ef75d44415e075ffdbc2d86d', size:404728, label:'FZ330 · DIS 61358 原厂', board:'DIS', profile:'FZ330' },
+    'FZ3_110_DIS_v14_1_11_speed.bin': { sha256:'50e9ca9994b63bfc79838fe1b64b61970be5cf5f5dddf9264849f0616ccc720e', size:412776, label:'Fz3 110 · DIS v14.1.11 显示解锁（实车验证）', board:'DIS', profile:'Fz3 110' },
+    'FZ3_110_DIS_v14_1_11_stock.bin': { sha256:'6517df9504977b51fd071415f57978ce337fef766abdae7f0cdf4d25277c25d4', size:412776, label:'Fz3 110 · DIS v14.1.11 原厂', board:'DIS', profile:'Fz3 110' },
+    'MMAX110_MK2_stock.bin': { sha256:'ebfda3f868fcdd394e24c63cf28a8d69da78b1d9cd8ca5d5e1b7e5a50c9cbb86', size:434656, label:'MMAX110 Mk2 · DIS 原厂', board:'DIS', profile:'MMax110 MK2' },
+    'MMAX2_110P_speed.bin': { sha256:'0e463517e5e06d547525681e459807b21bc81496dd5c38d7d322e5e330a82641', size:431312, label:'Mmax2 110P v6.4.1 解速（第三方）', board:'DIS', profile:'Mmax2 110P' },
+    'MMAX2_110P_stock.bin': { sha256:'412b037f2ddc043316cfb90625535be7cca685c630ff4b65d0d29f38c536d28c', size:431312, label:'Mmax2 110P v6.4.1 原厂', board:'DIS', profile:'Mmax2 110P' },
+    'MZ1_30_DIS_v2_0_4_speed_kw.bin': { sha256:'af40988b50df9ca53ca9f7d3587661e673ca4394d25ab6a44b678f5dbd1028d5', size:367104, label:'MZ1 30 · DIS v2.0.4 解锁（含功率）', board:'DIS', profile:'MZ1 30' },
+    'MZ1_30_DIS_v2_0_4_stock.bin': { sha256:'01f9ae9a0d97ad2ec249cd91a7e3d6f72966a82d85221165a961a26fa35de80b', size:367104, label:'MZ1 30 · DIS v2.0.4 原厂', board:'DIS', profile:'MZ1 30' },
+    'MZ3_30_TFT_v607_egg.bin': { sha256:'7f2810f16761186f21523a213d3c5a3bdf3430c1408f0dd57ff5a4ada0223d93', size:3891272, label:'MZ3 30 · TFT v607 彩蛋主题', board:'TFT', profile:'MZ3 30' },
+    'MZ3_30_TFT_v607_stock.bin': { sha256:'3b5a729d2f7977b278bd0588fa9f93934cd593255ccc00df68ff369f127c4034', size:4019008, label:'MZ3 30 / MZMAX2025 / FZ330 / Fz3 110 · TFT v607 原厂（共用）', board:'TFT', profile:'MZ3 30' },
+    'MZ3_30_original.bin': { sha256:'05ce8df3d7e987291254e627da1e5dcac31f27fdbb03bb125ce5d23c099cd1ac', size:418104, label:'MZ3 30 v2.37.8412 原厂', board:'DIS', profile:'MZ3 30' },
+    'MZ3_30_speed.bin': { sha256:'120cae28f60ea52fcf0f595800867916f84127822aebfc741eb09438649a6d24', size:418104, label:'MZ3 30 v2.37.8412 解速（第三方）', board:'DIS', profile:'MZ3 30' },
+    'MZ3_30_speed_toggle.bin': { sha256:'2525ee29e400560ed312f5c793b0e392b3385cfd13959441069f72be44a22919', size:418160, label:'MZ3 30 · 速度切换版', board:'DIS', profile:'MZ3 30' },
+    'MZMAX2025_DIS_candidate.bin': { sha256:'1193810dc6e84fab9ebcdbff7bb91c771389c7f80ccad8a0d03e89953274480b', size:412736, label:'MZMAX2025 · DIS 候选固件（未验证 · 非完整解速）', board:'DIS', profile:'MZMAX2025' },
+    'MZMIX25_speed.bin': { sha256:'c0023c8fbddc0ad9cc258203511becc8228633adf437f8a322c0b1369bc519bc', size:412736, label:'MZ MIX 25 v3.1.5 解速（第三方）', board:'DIS', profile:'MZ MIX 25' },
+    'MZMIX25_stock.bin': { sha256:'10c06f9fb2fafeeefa9d6b5b5f2a23a571afa5b0392d961de9343c7299b835fe', size:412736, label:'MZ MIX 25 / MZMAX2025 · DIS v3.1.5 原厂', board:'DIS', profile:'MZ MIX 25' },
+    'NZMIX_DIS_ThirdParty_PurpleStrobe.bin': { sha256:'6066979f355701cf663248c2269c828cb62013d2e1369154fe588c48b19c8747', size:102408, label:'NZMIX · DIS 第三方紫色爆闪', board:'DIS', profile:'NZMIX' },
+    'NZMIX_DIS_v314_displayv4.bin': { sha256:'d074a84e0ce663bb2f620964222ac7c4d69b177df6d53a136374b70f42503d67', size:102408, label:'NZMIX · DIS v1.3.14 显示解锁 v4', board:'DIS', profile:'NZMIX' },
+    'NZMIX_DIS_v314_stock.bin': { sha256:'3ac421aebd2fadc6026a8daa559b51108f7b76c91d9940c55c7da5866c98d380', size:102408, label:'NZMIX · DIS v1.3.14 原厂', board:'DIS', profile:'NZMIX' },
+    'TFT_Z019CYX25E8C8297_v341_blueEncrypt.bin': { sha256:'6610f143cc2c11b0ede7815db923e775f0751aea42653995b7eb063c02583bfa', size:1791280, label:'TFT 彩屏 v341 原厂', board:'TFT', profile:'MZMIX2024' },
+    'TFT_Z019CYX25E8C8297_v341_power_panel_v17_blueEncrypt.bin': { sha256:'5d0d1864988425474c3e712601915f7e7b07e0c43cdfce8267c58a31862a8310', size:1796400, label:'TFT 电压/电流/功率面板 v17（旧版 · 未实车验证）', board:'TFT', profile:'MZMIX2024' },
+    'TFT_Z019CYX25E8C8297_v341_practical_v19_4_blueEncrypt.bin': { sha256:'3fe2124b494fe8e9a001c9b6fc512995f04c1e97057f73c4704e0db46cd1bed0', size:1812784, label:'TFT 实用菜单 v19.4（配套 v14 R4 灯效 · 实车通讯未验证）', board:'TFT', profile:'MZMIX2024' },
+    'VZMIX_DIS_v3_2_7_speed.bin': { sha256:'99d1da481d9b840d6dc93832f6f8b0e861500fe8c97161cdbf709e387fe23e62', size:99888, label:'VZ MIX · DIS v3.2.7 显示解锁', board:'DIS', profile:'VZ MIX' },
+    'VZMIX_DIS_v3_2_7_stock.bin': { sha256:'c6fec3c61b19a26b4b8e0c13e858a9d1d9ef21780ac816309944a8869b08734c', size:99888, label:'VZ MIX · DIS v3.2.7 原厂', board:'DIS', profile:'VZ MIX' },
   };
   function sha256Hex(bytes) {
     var u8 = Uint8Array.from(bytes);
@@ -377,7 +413,19 @@
     if (profile === 'MZ3 30') return { stock:'MZ3_30_original.bin', speed:'MZ3_30_speed.bin', hasTft:false, isMzMix:false };
     if (profile === 'Mmax2 110P') return { stock:'MMAX2_110P_stock.bin', speed:'MMAX2_110P_speed.bin', hasTft:false, isMzMix:false };
     if (profile === 'MZ MIX 25') return { stock:'MZMIX25_stock.bin', speed:'MZMIX25_speed.bin', hasTft:false, isMzMix:false };
-    return null;
+    // web-b151：其余方案按 FIRMWARE_CATALOG.profile 动态聚合 stock/speed/tft，覆盖上游全 16 方案。
+    var pool = Object.keys(FIRMWARE_CATALOG).filter(function (n) { return FIRMWARE_CATALOG[n].profile === profile; });
+    if (!pool.length) return null;
+    function pick(re, exclude) {
+      for (var i = 0; i < pool.length; i++) {
+        if (re.test(pool[i]) && (!exclude || !exclude.test(pool[i]))) return pool[i];
+      }
+      return null;
+    }
+    var stock = pick(/(stock|original|_v601_blueEncrypt)/i, /(speed|unlock|display|egg|toggle|candidate|lighting|rescue|base|25\.bin)/i) || pool[0];
+    var speed = pick(/(speed|unlock|_25\.bin)/i);
+    var tft = pick(/TFT_/i);
+    return { stock: stock, speed: speed, stockTft: tft, hasTft: !!tft, isMzMix: false, dynamic: true };
   }
 
   // ---------------- IAP 帧构造（Encryption2 会话内） ----------------

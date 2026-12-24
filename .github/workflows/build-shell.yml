@@ -71,6 +71,9 @@ jobs:
           grep -q "SHA256.hash" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: cache hash sync missing"; exit 1; }
           grep -q "sysNotify" MzMixKitShell/BLE/NBBridge.swift || { echo "ERROR: sysNotify bridge missing"; exit 1; }
           grep -q "UNUserNotificationCenterDelegate" MzMixKitShell/App/NBNotification.swift || { echo "ERROR: system notification missing"; exit 1; }
+          grep -q "X-MzShell-Token" MzMixKitShell/Web/HotUpdater.swift || { echo "ERROR: client token header missing (HotUpdater)"; exit 1; }
+          grep -q "X-MzShell-Token" MzMixKitShell/Web/WebShellView.swift || { echo "ERROR: client token header missing (WebShellView)"; exit 1; }
+          grep -q "applicationNameForUserAgent" MzMixKitShell/Web/WebShellView.swift || { echo "ERROR: client UA tag missing"; exit 1; }
           EXP=$(find MzMixKitShell/webroot/fw -maxdepth 1 -name '*.bin' | wc -l | tr -d ' ')
           GOT=$(find "$APP/webroot/fw" -maxdepth 1 -name '*.bin' 2>/dev/null | wc -l | tr -d ' ')
           echo "embedded firmware: $GOT (expected $EXP)"

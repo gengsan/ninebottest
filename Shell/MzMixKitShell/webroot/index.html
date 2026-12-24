@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MzMixKit Web Console · NB 蓝牙控制台</title>
 <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
-<link rel="stylesheet" href="style.css?v=web-b150">
+<link rel="stylesheet" href="style.css?v=web-b151">
 </head>
 <body>
 <div class="app">
@@ -161,9 +161,74 @@
       </div>
 
       <div class="card">
-        <h2>固件目录 <span class="tag" id="nbFwCount">13 项</span></h2>
+        <h2>灯效与功率 <span class="tag">MZMIX2024 配套 DIS v14 R4 · 0x70/Fx 加密帧</span></h2>
+        <div class="hint">需先完成认证，且车机已刷 DIS v14/R4 灯效固件（0xF1/F5/F7）。所有读写均在 Encryption2 会话内走 0x70 命令帧、0x71 应答；写入前双重确认，读回校验后报成功。</div>
+        <div class="btn-row">
+          <button class="btn btn-primary" id="nbBtnExtraReadAll" disabled>读取当前灯效 / 显示修复 / 功率</button>
+        </div>
+        <div class="nb-extra-info" id="nbExtraInfo">尚未读取 · 完成认证后点「读取当前灯效」</div>
+        <div class="nb-extra-sec">
+          <div class="nb-sub-title">P 档灯 / 行车灯（0xF1）</div>
+          <div class="btn-row">
+            <label class="field"><span>区域</span><select id="nbLightZone"><option value="0">P 档灯</option><option value="1">行车灯</option></select></label>
+            <label class="field"><span>模式</span><select id="nbLightMode"><option value="0">常亮</option><option value="1">爆闪</option><option value="2">呼吸</option><option value="3">双色交替</option><option value="4">彩虹</option></select></label>
+            <label class="field"><span>爆闪 Hz</span><input id="nbLightHz" type="number" min="1" max="10" value="4" style="width:64px"></label>
+          </div>
+          <div class="btn-row">
+            <label class="field"><span>主色 #RRGGBB</span><input id="nbLightColor" value="#FF69B4" style="width:110px;font-family:monospace"></label>
+            <label class="field"><span>第二色</span><input id="nbLightColor2" value="#00D7FF" style="width:110px;font-family:monospace"></label>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-accent" id="nbBtnLightApply" disabled>应用灯效</button>
+            <button class="btn" id="nbBtnLightReset" disabled>恢复默认灯效</button>
+          </div>
+        </div>
+        <div class="nb-extra-sec">
+          <div class="nb-sub-title">修复仪表 25 显示（0xF7 · 开机重置）</div>
+          <div class="hint">开启后仪表速度数字不再封顶 25km/h（RAM 生效，每次重启复位）。读取当前状态后再切换，写后自动回读验证。</div>
+          <div class="btn-row">
+            <button class="btn" id="nbBtnDispCapRead" disabled>读取状态</button>
+            <button class="btn btn-accent" id="nbBtnDispCapToggle" disabled>切换显示修复</button>
+          </div>
+        </div>
+        <div class="nb-extra-sec">
+          <div class="nb-sub-title">功率爆闪（0xF5）与功率诊断（0xF4 · 只读）</div>
+          <div class="btn-row">
+            <label class="field"><span>触发阈值 %</span><input id="nbPeakThreshold" type="number" min="0" max="100" value="50" style="width:64px"></label>
+            <button class="btn btn-accent" id="nbBtnPeakSet" disabled>启用/更新功率爆闪</button>
+            <button class="btn" id="nbBtnPeakClear" disabled>清除峰值</button>
+          </div>
+          <div class="btn-row">
+            <button class="btn" id="nbBtnPowerDiag" disabled>功率诊断采样（只读）</button>
+          </div>
+        </div>
+        <div class="nb-extra-sec">
+          <div class="nb-sub-title">P 档呼吸灯色（0xF0）与油门爆闪（0xF2/F3）</div>
+          <div class="btn-row">
+            <label class="field"><span>呼吸灯色</span><input id="nbBreathColor" value="#FF69B4" style="width:110px;font-family:monospace"></label>
+            <button class="btn" id="nbBtnBreathSet" disabled>设置呼吸灯色</button>
+            <button class="btn" id="nbBtnThrottleRead" disabled>读取油门校准</button>
+          </div>
+          <div class="hint">油门爆闪需配套油门联动固件与 DIS F2/F3 支持；读取油门原始值仅作标定参考，写入端点前请停车并确认校准。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>固件目录 <span class="tag" id="nbFwCount">48 项</span></h2>
         <div class="nb-fw-catalog" id="nbFwCatalog"></div>
-        <div class="hint">V1 电压源 0xB1（原厂）· V2 电压源 0x33（与保护板一致）；0x33 属性记录位于 0x20003238，偏移 0x66。</div>
+        <div class="hint">共 48 项上游开源固件，按 16 个方案分组；点击任意固件经两次确认后写入，写入前校验 SHA-256。V1 电压源 0xB1（原厂）· V2 电压源 0x33（与保护板一致）。</div>
+      </div>
+
+      <div class="card">
+        <h2>救砖引导 <span class="tag">SN + 手动密钥 · 恢复原厂</span></h2>
+        <div class="hint">适用于黑屏、卡开机画面或上次刷写中断。输入仪表背面 14 位 SN 可自动识别车型并定位对应「恢复原厂」固件；有官方 App 备份的 <code>{SN}_decrypt</code> 可直接粘 base64 密钥，无需按配对键。本机已存该车密钥时，扫描连上即自动登录。</div>
+        <label class="field"><span>仪表 SN（14 位）</span><input id="nbRescueSn" placeholder="如 0WDAB2416J4314" spellcheck="false" style="font-family:monospace"></label>
+        <div class="btn-row">
+          <button class="btn" id="nbBtnRescueLocate">按 SN 定位原厂固件</button>
+          <button class="btn btn-primary" id="nbBtnRescueStock" disabled>刷入原厂恢复固件</button>
+        </div>
+        <div class="nb-extra-info" id="nbRescueInfo">尚未定位 · 输入 SN 后点「按 SN 定位原厂固件」</div>
+        <div class="hint">步骤：① 关掉九号官方 App 与其他连车设备 → ② 上方「连接车辆 → 扫描附近车辆」选中车机 → ③ 有密钥则用「用密钥登录」，否则点「临时配对认证」按仪表提示的绿色配对键 → ④ 回到本卡点「刷入原厂恢复固件」（两次确认）。写错 SN/固件类型可能导致仪表失效，务必核对。</div>
       </div>
 
       <div class="card">
@@ -176,7 +241,7 @@
   </section>
 
   <footer>
-    <span>MzMixKit Web Console · b150 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
+    <span>MzMixKit Web Console · b151 · NinebotDash 20 套主题仪表 · NB 遥测直驱 · 限速 0x93+0x48 · NB Encryption2</span>
     <span>主题移植自 zyfzsi/NinebotDash v1.6.6 (GPL-3.0)</span>
   </footer>
 </div>
@@ -198,7 +263,7 @@
     </div>
     <div class="hint">点扫描约 4 秒后弹出设备列表（无过滤扫描显示全部 BLE 广播）；若没有列表或提示未发现，点「扫描诊断」查看桥接/蓝牙就绪/上次扫描结果。</div>
     <div class="nb-key-row">
-      <label class="field"><span>本机配对密钥（16B hex，可选）</span><input id="nbKeyHex" placeholder="留空则使用本机保存的密钥" spellcheck="false"></label>
+      <label class="field"><span>本机配对密钥（16B · 32 位 hex 或 base64，可选）</span><input id="nbKeyHex" placeholder="留空用本机密钥；可粘官方备份 {SN}_decrypt 的 base64" spellcheck="false"></label>
       <div class="btn-row">
         <button class="btn" id="nbBtnLogin">用密钥登录</button>
         <button class="btn" id="nbBtnShowStoredKey">读取本机密钥</button>
@@ -227,12 +292,13 @@
 <script src="vendor/crypto-js.min.js"></script>
 <!-- web-b140：蓝牙桥接层改为线上网页自带（此前仅壳子内置）。必须在 nbdebug.js 之前加载；
      普通浏览器无 bridge 时 polyfill 自动静默，走原生 Web Bluetooth，不受影响。 -->
-<script src="webble-polyfill.js?v=web-b150"></script>
-<script src="nbprotocol.js?v=web-b150"></script>
-<script src="nbnotify.js?v=web-b150"></script>
-<script src="nbdebug.js?v=web-b150"></script>
-<script src="ndash-themes.js?v=web-b150"></script>
-<script src="app.js?v=web-b150"></script>
-<script src="install-latest.js?v=web-b150"></script>
+<script src="webble-polyfill.js?v=web-b151"></script>
+<script src="nbprotocol.js?v=web-b151"></script>
+<script src="nbextras.js?v=web-b151"></script>
+<script src="nbnotify.js?v=web-b151"></script>
+<script src="nbdebug.js?v=web-b151"></script>
+<script src="ndash-themes.js?v=web-b151"></script>
+<script src="app.js?v=web-b151"></script>
+<script src="install-latest.js?v=web-b151"></script>
 </body>
 </html>

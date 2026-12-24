@@ -8,13 +8,13 @@
       "description": "瘦壳架构：在线直接加载线上网页（与网页版 100% 一致），自动缓存到本地供离线使用；网页一更新就静默同步、无需重装 IPA。原生蓝牙桥接固化在壳子里，支持配对/认证/遥测/固件刷写/BMS/限速/多车密钥库。",
       "versions": [
         {
-          "version": "1.1.4",
-          "build": 8,
-          "date": "2026-12-23T03:18:25Z",
-          "size": 12003935,
-          "sha256": "91a800b57a6d3906585aecb36b73314aa4bb4f263339f0994f67cf0f04c7e27e",
+          "version": "1.1.5",
+          "build": 9,
+          "date": "2026-12-21T08:09:41Z",
+          "size": 11229161,
+          "sha256": "6ef3fab54ef22c6549c94e06a9f59f265a16283e3356bba38bcc2e47ea40940f",
           "downloadURL": "https://ghfast.top/https://raw.githubusercontent.com/gengsan/ninebottest/main/dist/MzMixKitShell-unsigned.ipa",
-          "localizedDescription": "瘦壳架构：在线优先加载线上网页并用 WKUserScript 注入蓝牙桥接，本地缓存兜底；30s 轮询 hash 检测网页更新并静默同步。v1.1.4 新增 iOS 系统级本地通知（连接/认证/电量低/告警/超速/胎压/固件结果，前台横幅 + 锁屏/后台可见，首次按需请求权限）。"
+          "localizedDescription": "瘦壳架构：在线优先加载线上网页并用 WKUserScript 注入蓝牙桥接，本地缓存兜底；30s 轮询 hash 检测网页更新并静默同步。v1.1.5 客户端准入：Shell 加载远端主文档/热更新携带专属凭证与客户端标识（X-MzShell-Token + UA），线上链接仅允许 MzMixKit 客户端打开，浏览器转发链接直接拦截；离线基线补齐至 web-b151（含灯效功率面板/救砖目录/nbextras.js）。"
         }
       ]
     }
